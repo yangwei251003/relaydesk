@@ -1,0 +1,66 @@
+import { execFileSync } from 'node:child_process'
+import { readdirSync, statSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { unzipSync } from 'fflate'
+import { createHash } from 'node:crypto'
+
+const badPath =
+  /(?:^|[\\/])(?:\.local|\.git|\.env[^\\/]*|auth\.json|device\.pem|connection\.json|relay\.json|open\.html|[^\\/]+\.(?:sqlite.*|db|dpapi|pem|pfx|key|log|map|bak))$/i
+const privateData = [
+  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+  /(?:sb_(?:secret|publishable|access)_|sbp_|gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-zA-Z0-9_-]{24,}/,
+  /(?:\b[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}(?!Public[\\/]|<)[a-zA-Z0-9_]{3,}[\\/])/i,
+  /\b[a-z0-9]{20}\.supabase\.co\b/i,
+  /https?:\/\/[^/\s"'<>]{2,}:[^/\s"'<>]{8,}@/,
+  /#(?:local=[a-zA-Z0-9_-]{36,}|relay=[a-z0-9]{20}\.)/,
+  /\beyJ[A-Za-z0-9_=-]{12,}\.[a-zA-Z0-9_-]{25,}\.[a-zA-Z0-9_-]{18,}/,
+  /\b(?!XXXX-XXXX-XXXX-XXXX-XXXX\b)[A-Z2-9]{4}(?:-[A-Z2-9]{4}){4}\b/,
+]
+let checked = 0
+function check(path, bytes) {
+  if (
+    badPath.test(path) ||
+    /(^|[\\/])\.\.([\\/]|$)/.test(path) ||
+    path.startsWith('/') ||
+    path.includes(':')
+  )
+    throw Error('Unexpected file ' + path)
+  if (!/\.(?:png|exe|woff2)$/.test(path)) {
+    const text = Buffer.from(bytes).toString('utf8')
+    const hit = privateData.findIndex((re) => re.test(text))
+    if (hit !== -1) throw Error('Review sensitive pattern ' + hit + ' in ' + path)
+  }
+  checked++
+}
+const paths = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean)
+if (!paths.length) throw Error('Stage the reviewed sources first')
+for (const path of paths) {
+  if (path.startsWith('dist/') || path.startsWith('node_modules/') || path.startsWith('release/'))
+    throw Error('Source tree contains build products')
+  check(path, execFileSync('git', ['show', ':' + path], { maxBuffer: 12 * 1024 * 1024 }))
+}
+for (const file of readdirSync('dist', { recursive: true })) {
+  const path = join('dist', file)
+  if (statSync(path).isFile()) check(path, readFileSync(path))
+}
+for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
+  const path = 'release/' + name + '.zip'
+  if (process.argv.includes('--source')) continue
+  const archive = readFileSync(path)
+  if (
+    createHash('sha256').update(archive).digest('hex') !==
+    readFileSync(path + '.sha256', 'utf8').split(' ')[0]
+  )
+    throw Error('Archive checksum mismatch')
+  const entries = unzipSync(archive)
+  for (const [p, bytes] of Object.entries(entries)) {
+    if (!p.startsWith(name + '/')) throw Error('Unexpected archive root')
+    check(p, bytes)
+    const rel = p.slice(name.length + 1)
+    if (/^(dist|server|shared|scripts)\//.test(rel) && !readFileSync(rel).equals(bytes))
+      throw Error('Stale release file ' + rel)
+  }
+  if (!entries[name + '/dist/index.html'] || !entries[name + '/server/start.mjs'])
+    throw Error('Incomplete build')
+}
+console.log('Release review passed for ' + checked + ' source, website and archive entries.')

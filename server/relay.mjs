@@ -1,0 +1,75 @@
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import nacl from 'tweetnacl'
+import { WebSocket } from 'ws'
+import { b64, decodeAddress, serveRelay } from '../shared/relay.mjs'
+import { guard } from './security.mjs'
+
+export function relayConfig(dir) {
+  const loc = join(dir, 'relay.json'),
+    key = join(dir, 'relay-private.key')
+  if (!existsSync(loc)) return null
+  const cfg = JSON.parse(readFileSync(loc, 'utf8').replace(/^\uFEFF/, ''))
+  if (!existsSync(key)) writeFileSync(key, nacl.box.keyPair().secretKey, { mode: 0o600, flag: 'wx' })
+  const privateKey = readFileSync(key)
+  guard(privateKey.length === 32, '主机密钥长度有误')
+  const host = b64(nacl.box.keyPair.fromSecretKey(privateKey).publicKey)
+  const address = [cfg.ref, cfg.key, host].join('.')
+  decodeAddress(address)
+  const site = new URL(cfg.site)
+  guard(
+    site.protocol === 'https:' && !site.username && !site.password && !site.search,
+    '请提供独立的 HTTPS 工作台网址',
+  )
+  site.hash = 'relay=' + address
+  return { address, privateKey, url: site.href }
+}
+export class CloudLink {
+  constructor(hub, port, config) {
+    this.hub = hub
+    this.cfg = config
+    this.local = 'http://127.0.0.1:' + port
+    this.delay = 1500
+    this.state('local')
+  }
+  state(status) {
+    this.hub.tunnelState = status
+    this.hub.endpoint = status === 'online' ? this.cfg.url : this.local
+    this.hub.broadcast()
+  }
+  stop() {
+    this.enabled = false
+    clearTimeout(this.timer)
+    this.active?.close()
+    this.active = null
+    this.state('local')
+  }
+  async toggle(enable) {
+    if (!enable) {
+      this.stop()
+      return
+    }
+    if (this.active) return
+    this.enabled = true
+    this.state('starting')
+    this.active = serveRelay(
+      this.cfg.address,
+      this.cfg.privateKey,
+      WebSocket,
+      (socket) => this.hub.attach(socket, 'relay'),
+      (ready) => {
+        if (ready) {
+          this.delay = 1500
+          this.state('online')
+          return
+        }
+        this.active = null
+        if (!this.enabled) return
+        this.state('failed')
+        clearTimeout(this.timer)
+        this.timer = setTimeout(() => this.toggle(true), this.delay)
+        this.delay = Math.min(this.delay * 2, 60000)
+      },
+    )
+  }
+}

@@ -1,0 +1,354 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import Markdown from 'react-markdown'
+import gfm from 'remark-gfm'
+import { createPatch } from 'diff'
+import {
+  Check,
+  ChevronRight,
+  FileCheck,
+  FolderPlus,
+  Terminal,
+  ShieldCheck,
+  CheckCircle2,
+  Circle,
+  Info,
+  ArrowDown,
+} from 'lucide-react'
+import { CopyButton, FileIcon, Modal, Logo, spin } from './visual'
+import type { Message } from './types'
+import type { Desk } from './useDesk'
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const r = useRef<HTMLPreElement>(null)
+  const [text, set] = useState('')
+  useEffect(() => set(r.current?.innerText || ''), [children])
+  return (
+    <div className="codeblock">
+      <div>
+        <span>代码</span>
+        <CopyButton text={text} />
+      </div>
+      <pre ref={r}>{children}</pre>
+    </div>
+  )
+}
+export function Patch({ diff }: { diff: string }) {
+  return (
+    <pre className="patch">
+      {diff
+        .split('\n')
+        .slice(0, 1500)
+        .map((s, i) => (
+          <span
+            key={i}
+            className={
+              s.startsWith('@@') ? 'hunk' : s.startsWith('+') ? 'add' : s.startsWith('-') ? 'del' : ''
+            }
+          >
+            {s || ' '}
+            {'\n'}
+          </span>
+        ))}
+      {diff.split('\n').length > 1500 && '仅预览前 1500 行'}
+    </pre>
+  )
+}
+function Bubble({ item }: { item: Message }) {
+  if (item.role === 'user')
+    return (
+      <div className="user-block">
+        {!!item.files?.length && (
+          <div className="attachments">
+            {item.files.map((f, i) => (
+              <span className="tag" key={i}>
+                <FileIcon name={f.name} />
+                {f.name}
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="user-msg">{item.text}</div>
+      </div>
+    )
+  if (item.role === 'event')
+    return (
+      <div className="activity">
+        <Info size={15} />
+        {item.text}
+      </div>
+    )
+  if (item.role === 'activity') {
+    if (item.command)
+      return (
+        <details className="run-command">
+          <summary>
+            <Terminal size={15} />
+            <code>
+              {item.command.replace(
+                /^"?[^"\r\n]*?(?:powershell|pwsh)(?:\.exe)?"?\s+(?:-NoProfile\s+)?-Command\s+/i,
+                '',
+              )}
+            </code>
+            <small>
+              {item.code === 0 ? '成功' : item.code == null ? '结束' : '退出码 ' + item.code}
+            </small>
+          </summary>
+          <pre>{item.command + '\n\n' + (item.output || '无输出')}</pre>
+        </details>
+      )
+    if (item.changes)
+      return (
+        <div className="task-changes">
+          {item.changes.map((f, i) => (
+            <details key={i}>
+              <summary>
+                <FileCheck size={15} />
+                <span>{f.path}</span>
+                <ChevronRight size={14} />
+              </summary>
+              {f.diff ? <Patch diff={f.diff} /> : <p>已应用更改</p>}
+            </details>
+          ))}
+        </div>
+      )
+    if (item.steps)
+      return (
+        <div className="steps">
+          {item.steps.map((s, i) => (
+            <div key={i}>
+              {s.status === 'completed' ? (
+                <CheckCircle2 />
+              ) : s.status === 'inProgress' ? (
+                spin
+              ) : (
+                <Circle />
+              )}
+              {s.step}
+            </div>
+          ))}
+        </div>
+      )
+    return (
+      <div className="activity">
+        <Check size={14} />
+        {item.text}
+      </div>
+    )
+  }
+  return (
+    <div className="answer">
+      <Markdown
+        remarkPlugins={[gfm]}
+        components={{
+          a: ({ href, children }) =>
+            href && /^https?:\/\//i.test(href) ? (
+              <a href={href} target="_blank" rel="noreferrer noopener">
+                {children}
+              </a>
+            ) : (
+              <span>{children}</span>
+            ),
+          img: ({ alt }) => <span>{alt || '图片'}</span>,
+          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+          table: ({ children }) => (
+            <div className="table-wrap">
+              <table>{children}</table>
+            </div>
+          ),
+        }}
+      >
+        {item.text}
+      </Markdown>
+      <div className="answer-actions">
+        <CopyButton text={item.text} />
+      </div>
+    </div>
+  )
+}
+function Duration({ start }: { start: number }) {
+  const [v, set] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => set(Math.floor((Date.now() - start) / 1000)), 1000)
+    return () => clearInterval(t)
+  }, [start])
+  return (
+    <span className="duration">
+      {v >= 60 ? Math.floor(v / 60) + '分 ' : ''}
+      {v % 60}秒
+    </span>
+  )
+}
+export function Conversation({ d }: { d: Desk }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [down, setDown] = useState(false)
+  const atEnd = useRef(true)
+  const scroll = () => {
+    const el = ref.current
+    if (el) {
+      el.scrollTop = el.scrollHeight
+      atEnd.current = true
+      setDown(false)
+    }
+  }
+  useEffect(() => {
+    scroll()
+  }, [d.chat?.id])
+  useEffect(() => {
+    if (atEnd.current) scroll()
+  }, [d.chat?.messages, d.busy])
+  return (
+    <section
+      className="conversation"
+      ref={ref}
+      onScroll={() => {
+        const el = ref.current!
+        atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90
+        setDown(!atEnd.current)
+      }}
+    >
+      <div className="thread">
+        {d.chat?.messages.map((m, i) => (
+          <Bubble key={i} item={m} />
+        ))}
+        {d.busy && (
+          <div className="activity thinking" aria-live="polite">
+            <Logo size={18} />
+            <span>{d.busyText}</span>
+            <Duration start={d.clock} />
+          </div>
+        )}
+        {!d.busy && !!d.chat?.usage && (
+          <div className="usage">本地统计 · {d.chat.usage.toLocaleString()} Tokens</div>
+        )}
+      </div>
+      {down && (
+        <button className="jump icon" title="滚动到底部" onClick={scroll}>
+          <ArrowDown size={16} />
+        </button>
+      )}
+    </section>
+  )
+}
+export function ApprovalDialog({ d }: { d: Desk }) {
+  const a = d.approval!,
+    p = a.proposal
+  const [answers, set] = useState<Record<string, { answers: string[] }>>({})
+  const [all, show] = useState(false)
+  const [sending, setSending] = useState(false)
+  const submit = (ok: boolean) => {
+    if (sending) return
+    setSending(true)
+    void d.answer(ok, ok ? answers : {})
+  }
+  const missing = a.questions?.some((q) => q.required && !answers[q.id]?.answers[0]?.trim())
+  const diff = p && !p.folder ? createPatch(p.path, p.previous || '', p.next) : ''
+  return (
+    <Modal
+      title={
+        p
+          ? p.folder
+            ? '确认创建文件夹'
+            : p.previous === null
+              ? '确认新建文件'
+              : '审阅更改'
+          : a.kind === 'approval'
+            ? '本机操作需要确认'
+            : a.kind === 'plugin'
+              ? '确认插件请求'
+              : a.kind === 'network'
+                ? '允许当前任务联网？'
+                : 'Codex 有问题需要你回答'
+      }
+      close={() => submit(false)}
+      wide={!!p && !p.folder}
+    >
+      <div className="modal-body approval">
+        {p ? (
+          <>
+            <div className="row path">
+              {p.folder ? <FolderPlus size={19} /> : <FileCheck size={19} />}
+              {p.path}
+            </div>
+            {!p.folder && (
+              <>
+                {all ? <pre className="text-preview">{p.next}</pre> : <Patch diff={diff} />}
+                <button className="text-button" onClick={() => show(!all)}>
+                  {all ? '查看差异' : '查看完整新内容'}
+                </button>
+              </>
+            )}
+            <p className="hint">仅修改当前设备上的「{d.project?.name}」。写入后会读回文件核对内容。</p>
+          </>
+        ) : a.kind === 'approval' ? (
+          <>
+            <p>{a.reason}</p>
+            <pre className="text-preview">{a.command || '文件写入申请'}</pre>
+            {a.cwd && <p className="hint">运行目录 {a.cwd}</p>}
+            {a.network && <p>访问地址 {a.network}</p>}
+            <p className="warning">仅在确认来源、命令和影响后允许。授权仅对这一次操作有效。</p>
+          </>
+        ) : a.kind === 'network' ? (
+          <>
+            <p>{a.reason}</p>
+            <p className="hint">{a.cwd}</p>
+            <p className="warning">
+              此授权适用于当前轮次的网络访问，直到该轮结束。不会授予额外的文件系统权限。
+            </p>
+          </>
+        ) : (
+          <>
+            {a.kind === 'plugin' && (
+              <>
+                <strong>{a.server}</strong>
+                <p>{a.reason}</p>
+                <p className="warning">
+                  仅确认你主动发起的操作。填写的内容会发给这个插件，请勿输入密码或密钥。
+                </p>
+              </>
+            )}
+            {a.questions?.map((q) => (
+              <label className="field" key={q.id}>
+                {q.question}
+                {q.help && <small>{q.help}</small>}
+                {q.options?.map((opt) => (
+                  <button
+                    key={opt.label}
+                    className="secondary"
+                    title={opt.description}
+                    onClick={() => set((x) => ({ ...x, [q.id]: { answers: [opt.label] } }))}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <input
+                  autoComplete="off"
+                  maxLength={2048}
+                  type={['integer', 'number'].includes(q.type || '') ? 'number' : 'text'}
+                  value={answers[q.id]?.answers[0] || ''}
+                  onChange={(e) => set((x) => ({ ...x, [q.id]: { answers: [e.target.value] } }))}
+                />
+              </label>
+            ))}
+          </>
+        )}
+      </div>
+      <footer className="actions">
+        <button className="secondary" onClick={() => submit(false)}>
+          拒绝
+        </button>
+        <button className="primary" disabled={sending || missing} onClick={() => submit(true)}>
+          <ShieldCheck size={16} />
+          {p
+            ? '应用更改'
+            : a.kind === 'approval'
+              ? '允许一次'
+              : a.kind === 'plugin'
+                ? '确认提交'
+                : a.kind === 'network'
+                  ? '允许本轮联网'
+                  : '提交回答'}
+        </button>
+      </footer>
+    </Modal>
+  )
+}

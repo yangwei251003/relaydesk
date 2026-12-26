@@ -1,0 +1,132 @@
+export type Mode = 'agent' | 'plan' | 'ask' | 'review'
+export type Role = 'owner' | 'client' | 'web'
+export type Status = 'idle' | 'connecting' | 'pending' | 'connected' | 'offline'
+export type Model = {
+  id: string
+  label: string
+  efforts: string[]
+  effort: string
+  default: boolean
+  images: boolean
+}
+export type Device = {
+  id: string
+  name: string
+  kind: 'web' | 'native'
+  status: string
+  online: boolean
+  active: boolean
+  stopping: boolean
+  since: number
+  created: number
+  seen: number
+  until: number
+  tokens: number
+  turns: number
+  check: string
+}
+export type AdminInfo = {
+  devices: Device[]
+  audit: { time: number; action: string; device: string }[]
+  limits: { used: number; mins: number; reset: number }[]
+  codeExpiry: number
+  plan: string
+  problem: string
+  endpoint: string
+  network: string
+}
+export type Extension = {
+  id: string
+  name: string
+  description: string
+  kind: 'skill' | 'plugin'
+  enabled: boolean
+  instruction?: string
+  local?: boolean
+}
+export type DataFile = { name: string; kind: 'image' | 'text'; data: string; size: number }
+export type GitStatus = {
+  repo: boolean
+  branch: string
+  hidden?: number
+  changes: { path: string; state: string; isDir: boolean }[]
+}
+export type TreeEntry = { dir: boolean; name: string }
+export type Project = {
+  id: string
+  name: string
+  kind: 'disk' | 'private' | 'native'
+  path?: string
+  folder?: FileSystemDirectoryHandle
+}
+export type Change = { path: string; diff: string }
+export type Message = {
+  role: 'user' | 'assistant' | 'activity' | 'event'
+  text: string
+  item?: string
+  files?: { name: string; kind: string }[]
+  changes?: Change[]
+  command?: string
+  output?: string
+  code?: number
+  steps?: { step: string; status: string }[]
+  at?: number
+}
+export type Chat = {
+  id: string
+  title: string
+  project: string
+  created: number
+  updated: number
+  mode: Mode
+  messages: Message[]
+  pinned?: boolean
+  archived?: boolean
+  usage?: number
+}
+export type Approval = {
+  id: string
+  kind: string
+  command?: string
+  reason?: string
+  cwd?: string
+  network?: string
+  server?: string
+  questions?: {
+    id: string
+    header?: string
+    question: string
+    required?: boolean
+    type?: string
+    help?: string
+    options?: { label: string; description: string }[]
+  }[]
+  proposal?: Proposal
+}
+export type Proposal = { path: string; folder: boolean; previous: string | null; next: string }
+export type Entry = { name: string; url: string; code: string }
+export type Invite = { expires: number; days: number; code: string }
+export type Dialog =
+  | ''
+  | 'connect'
+  | 'admin'
+  | 'extensions'
+  | 'project'
+  | 'settings'
+  | 'search'
+  | 'device'
+  | 'confirm'
+  | 'new'
+  | 'shortcuts'
+  | 'preview'
+  | 'rename'
+  | 'download'
+export type Wire = Record<string, any>
+export type Preferences = {
+  theme: 'light' | 'dark' | 'system'
+  model: string
+  effort: string
+  save: boolean
+  collapsed: boolean
+  mode: Mode
+}

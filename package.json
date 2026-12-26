@@ -1,0 +1,48 @@
+{
+  "name": "relaydesk",
+  "description": "Personal workspaces with a local Codex companion and revocable device pairing",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --use-env-proxy server/start.mjs owner",
+    "client": "node --use-env-proxy server/start.mjs client",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "check": "npm run build && npm test",
+    "verify:release": "node scripts/verify-release.mjs",
+    "package:windows": "npm run build && node scripts/package-windows.mjs",
+    "package:unix": "npm run build && node scripts/package-unix.mjs",
+    "test:browser": "npm run build && node tests/browser.mjs"
+  },
+  "dependencies": {
+    "diff": "10.0.1",
+    "fflate": "0.8.4",
+    "idb": "8.0.4",
+    "lucide-react": "1.96.0",
+    "pdfjs-dist": "6.5.438",
+    "qrcode.react": "4.2.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "tweetnacl": "1.0.3",
+    "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "vite": "8.4.6"
+  }
+}

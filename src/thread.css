@@ -1,0 +1,362 @@
+.conversation {
+  min-height: 0;
+  flex: 1;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable both-edges;
+  position: relative;
+  padding: 0 20px;
+}
+.thread {
+  width: min(752px, 100%);
+  margin: 0 auto;
+  padding: 32px 1px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.in-chat .topbar {
+  border-bottom: 1px solid var(--stroke);
+}
+.in-chat .write-area {
+  padding-top: 9px;
+}
+.in-chat .composer {
+  padding-top: 13px;
+}
+.in-chat .composer textarea {
+  min-height: 36px;
+}
+.footnote {
+  text-align: center;
+  margin: 8px 0 11px;
+  color: var(--sub);
+  font-size: 11.5px;
+}
+.user-block {
+  align-self: flex-end;
+  max-width: 88%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin: 10px 0 7px;
+}
+.user-msg {
+  width: fit-content;
+  max-width: 100%;
+  padding: 11px 17px;
+  white-space: pre-wrap;
+  line-height: 1.73;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  border-radius: 18px;
+  color: var(--text);
+}
+.user-block .attachments {
+  justify-content: flex-end;
+}
+.activity,
+.usage {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.55;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.usage {
+  font-size: 11px;
+  color: var(--sub);
+  margin-top: 3px;
+}
+.activity > span:first-of-type {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.activity.thinking {
+  gap: 9px;
+}
+.thinking .logo {
+  animation: breathe 1.7s ease-in-out infinite;
+}
+.duration {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--sub);
+  font-size: 12px;
+}
+.answer {
+  position: relative;
+  font-size: 15px;
+  line-height: 1.82;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.answer p,
+.answer ul,
+.answer ol,
+.answer blockquote {
+  margin: 10px 0;
+}
+.answer > :first-child {
+  margin-top: 0;
+}
+.answer li {
+  margin: 5px 0;
+}
+.answer ul,
+.answer ol {
+  padding-left: 1.6em;
+}
+.answer h1,
+.answer h2,
+.answer h3,
+.answer h4 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: normal;
+  line-height: 1.6;
+  margin: 16px 0 6px;
+}
+.answer h1 {
+  font-size: 21px;
+}
+.answer h2 {
+  font-size: 19px;
+}
+.answer strong {
+  font-weight: 600;
+}
+.answer blockquote {
+  color: var(--muted);
+  border-left: 3px solid var(--strong);
+  padding: 1px 12px;
+}
+.answer :not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--soft);
+  font-size: 0.9em;
+}
+.answer-actions {
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 0.15s;
+  margin: -3px 0 -3px;
+}
+.answer:hover .answer-actions,
+.answer:last-of-type .answer-actions,
+.answer-actions:focus-within {
+  opacity: 1;
+}
+.answer-actions .icon {
+  margin-left: -8px;
+  height: 28px;
+  color: var(--muted);
+}
+.codeblock,
+.task-changes,
+.run-command,
+.steps {
+  background: var(--soft);
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+.codeblock {
+  margin: 14px 0;
+}
+.codeblock > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 7px 3px 15px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.codeblock pre,
+.run-command pre,
+.text-preview,
+.patch {
+  font: 13px/1.65 var(--mono);
+  text-align: left;
+  tab-size: 2;
+  max-width: 100%;
+  overflow: auto;
+}
+.codeblock pre {
+  padding: 6px 15px 14px;
+}
+.codeblock code {
+  font: inherit;
+}
+.table-wrap {
+  max-width: 100%;
+  overflow: auto;
+  margin: 13px 0;
+}
+.answer table {
+  font-size: 0.93em;
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.answer th,
+.answer td {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--stroke);
+  vertical-align: top;
+}
+.answer th {
+  font-weight: 600;
+  background: var(--soft);
+}
+.task-changes,
+.run-command {
+  background: var(--paper);
+}
+.task-changes details:not(:last-child) {
+  border-bottom: 1px solid var(--stroke);
+}
+.task-changes summary,
+.run-command summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 13px;
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+.task-changes summary:hover,
+.run-command summary:hover {
+  background: var(--soft);
+}
+.task-changes summary span,
+.run-command summary code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.task-changes summary :first-child {
+  color: var(--green);
+}
+.task-changes summary > :last-child {
+  color: var(--muted);
+}
+.task-changes details[open] summary > :last-child {
+  transform: rotate(90deg);
+}
+.task-changes p {
+  padding: 0 12px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.run-command code,
+.run-command small {
+  font-size: 12px;
+}
+.run-command small {
+  color: var(--muted);
+}
+.run-command pre,
+.text-preview {
+  background: var(--soft);
+  margin: 0;
+  max-height: 44vh;
+  white-space: pre;
+  overflow: auto;
+  padding: 14px;
+  border-top: 1px solid var(--stroke);
+}
+.run-command pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.text-preview {
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  max-height: 60vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.patch {
+  background: var(--pane);
+  font-size: 12px;
+  max-height: 45vh;
+  line-height: 1.68;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 6px 0;
+}
+.patch span {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+  padding: 0 10px;
+}
+.patch .add {
+  color: var(--green);
+  background: var(--green-bg);
+}
+.patch .del {
+  color: var(--red);
+  background: var(--red-bg);
+}
+.patch .hunk {
+  color: var(--blue);
+  background: var(--blue-bg);
+}
+.approval .path {
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  margin-bottom: 10px;
+}
+.approval .patch {
+  border-radius: 9px;
+  border: 1px solid var(--stroke);
+  margin: 8px 0;
+}
+.approval > p + .text-preview {
+  margin-top: 14px;
+}
+.steps {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+.steps > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.steps > div svg {
+  width: 14px;
+  height: 14px;
+}
+.jump.icon {
+  position: sticky;
+  display: flex;
+  margin: -42px auto 6px;
+  bottom: 9px;
+  background: var(--paper);
+  border: 1px solid var(--strong);
+  border-radius: 50%;
+  box-shadow: 0 2px 6px #0b122410;
+}
