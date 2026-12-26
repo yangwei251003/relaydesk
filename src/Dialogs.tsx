@@ -615,7 +615,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.0 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.0.1 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>
@@ -664,8 +664,12 @@ export function Dialogs({ d }: { d: Desk }) {
                 {d.env.project.map((x) => (
                   <div key={x.name}>
                     {x.name} · {x.marker}
-                    <strong className={x.tool ? '' : 'danger-text'}>
-                      {x.tool ? '已找到 ' + x.tool : '未在 PATH 找到 ' + x.hint}
+                    <strong className={x.tool || d.env?.scanning ? '' : 'danger-text'}>
+                      {d.env?.scanning
+                        ? '正在检测…'
+                        : x.tool
+                          ? '已找到 ' + x.tool
+                          : '未在 PATH 找到 ' + x.hint}
                     </strong>
                   </div>
                 ))}
@@ -674,7 +678,9 @@ export function Dialogs({ d }: { d: Desk }) {
           )}
           {d.native && d.env ? (
             <>
-              <div className="section-label">在本机 PATH 中检测到</div>
+              <div className="section-label">
+                {d.env.scanning ? '正在检测本机工具…' : '在本机 PATH 中检测到'}
+              </div>
               <div className="badges">
                 {d.env.tools.map((t) => (
                   <code key={t}>{t}</code>

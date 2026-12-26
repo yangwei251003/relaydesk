@@ -49,6 +49,7 @@ export function useDesk() {
   const [env, setEnv] = useState<{
     os: string
     tools: string[]
+    scanning?: boolean
     project?: { name: string; marker: string; tool: string; hint: string }[]
   }>()
   const [models, setModels] = useState<Model[]>([])
@@ -636,6 +637,9 @@ export function useDesk() {
             savedConnection.current = { ...m.saved, code: '' }
           }
         }
+        break
+      case 'deviceInfo':
+        setEnv(m.info)
         break
       case 'environment':
         setEnv(m.info)

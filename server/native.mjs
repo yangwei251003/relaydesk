@@ -10,6 +10,7 @@ import {
   validateFolder,
   loadExtensions,
   localEnvironment,
+  scanTools,
   listLocal,
   blocked,
 } from './codex.mjs'
@@ -131,6 +132,19 @@ export class NativeSession {
   emit(m) {
     if (this.alive) send(this.ws, m)
   }
+  refreshTools() {
+    if (this.scanning) return
+    this.scanning = true
+    void scanTools()
+      .then((info) => {
+        if (this.alive && this.auth)
+          this.emit({ type: 'deviceInfo', info: this.cwd ? describeProject(this.cwd) : info })
+      })
+      .catch(() => this.emit({ type: 'deviceInfo', info: { ...localEnvironment(), scanning: false } }))
+      .finally(() => {
+        this.scanning = false
+      })
+  }
   async init() {
     await this.rpc.ready()
     if (this.owner)
@@ -158,6 +172,7 @@ export class NativeSession {
       models: this.rpc.models,
       ready: this.owner || !!this.linked,
     })
+    this.refreshTools()
   }
   async receive(m) {
     if (!this.auth) {

@@ -61,12 +61,13 @@ async function run() {
     show()
     return
   }
-  if (!codexPath()) {
+  const executable = codexPath()
+  if (!executable) {
     console.error('没有检测到 Codex。请先运行“安装或登录Codex”，或安装官方 Codex 客户端并登录。')
     process.exitCode = 3
     return
   }
-  const env = { ...process.env }
+  const env = { ...process.env, RELAYDESK_CODEX: executable }
   env.NO_PROXY = [env.NO_PROXY, '127.0.0.1', 'localhost'].filter(Boolean).join(',')
   const p = spawn(
     process.execPath,

@@ -1,3 +1,5 @@
+import { access } from 'node:fs/promises'
+import { constants } from 'node:fs'
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, realpathSync, statSync, readdirSync } from 'node:fs'
 import { delimiter, join, resolve, parse, isAbsolute, relative } from 'node:path'
@@ -155,7 +157,7 @@ export class CodexProcess extends EventEmitter {
       } else if (m.method) this.emit('event', m)
     })
     await this.call('initialize', {
-      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.0.0' },
+      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.0.1' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.send({ method: 'initialized', params: {} })
@@ -236,8 +238,32 @@ export class CodexProcess extends EventEmitter {
   }
 }
 
+const system = [platform(), release(), arch()].join(' · ')
+let probe,
+  toolCache,
+  checkedAt = 0
 export function localEnvironment() {
-  const paths = (process.env.PATH || '').split(delimiter).filter(isAbsolute)
+  return { os: system, tools: toolCache || [], scanning: !toolCache }
+}
+// A network mount or Windows paths inherited by WSL can make thousands of
+// synchronous existence checks block authentication, heartbeats and interrupts.
+export function scanTools() {
+  if (probe) return probe
+  if (toolCache && Date.now() - checkedAt < 60000) return Promise.resolve(localEnvironment())
+  probe = discoverTools()
+    .then((tools) => {
+      toolCache = tools
+      checkedAt = Date.now()
+      return localEnvironment()
+    })
+    .finally(() => {
+      probe = null
+    })
+  return probe
+}
+async function discoverTools() {
+  const paths = [...new Set((process.env.PATH || '').split(delimiter).filter(isAbsolute))]
+  const exts = platform() === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']
   const bins = [
     'git',
     'node',
@@ -265,16 +291,29 @@ export function localEnvironment() {
     'clang',
     'make',
   ]
-  const tools = bins.filter((name) =>
-    paths.some((p) =>
-      (platform() === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']).some((ext) =>
-        existsSync(join(p, name + ext)),
-      ),
-    ),
-  )
-  return { os: [platform(), release(), arch()].join(' · '), tools }
-}
 
+  const found = new Set()
+  let i = 0
+  async function worker() {
+    while (i < paths.length) {
+      const dir = paths[i++]
+      for (const name of bins) {
+        if (found.has(name)) continue
+        for (const ext of exts) {
+          try {
+            await access(join(dir, name + ext), constants.X_OK)
+            found.add(name)
+            break
+          } catch {
+            /* A tool is optional. */
+          }
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, worker))
+  return bins.filter((x) => found.has(x))
+}
 export function validateFolder(raw) {
   guard(
     typeof raw === 'string' && isAbsolute(raw) && !/^[\\/]{2}|[\x00-\x1f]/.test(raw),

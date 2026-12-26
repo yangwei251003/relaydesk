@@ -2,18 +2,16 @@ import { chromium } from 'playwright-core'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
-import { randomInt } from 'node:crypto'
 import { unzipSync } from 'fflate'
 import assert from 'node:assert/strict'
-import { FakeRpc } from './fixture.mjs'
+import { FakeRpc, loopbackPorts } from './fixture.mjs'
 import { startHost } from '../server/host.mjs'
 
 // Uses two independent profiles, loopback sockets, isolated OPFS and a scripted
 // app-server. No account, real Codex, live network or home directory required.
 const dir = mkdtempSync(join(tmpdir(), 'relaydesk-ui-'))
 const dist = resolve('dist')
-const port = randomInt(25000, 40000),
-  gatewayPort = port + 1
+const [port, gatewayPort] = await loopbackPorts()
 const rpc = []
 class BrowserRpc extends FakeRpc {
   account = { identity: 'test-only', plan: 'Personal' }

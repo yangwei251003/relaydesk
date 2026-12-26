@@ -1,4 +1,21 @@
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { createServer } from 'node:net'
+
+// Use the OS allocator, which knows about Windows virtual network exclusions.
+export async function loopbackPorts() {
+  const sockets = [createServer(), createServer()]
+  try {
+    await Promise.all(
+      sockets.map((s) => {
+        s.listen(0, '127.0.0.1')
+        return once(s, 'listening')
+      }),
+    )
+    return sockets.map((s) => s.address().port)
+  } finally {
+    await Promise.all(sockets.map((s) => new Promise((resolve) => s.close(resolve))))
+  }
+}
 export class FakeRpc extends EventEmitter {
   account = { identity: 'one-person', plan: 'test' }
   models = [{ id: 'fixture', default: true, effort: 'low', efforts: ['low'], images: true }]

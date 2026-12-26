@@ -862,7 +862,7 @@ function FilesPane({ d }: { d: Desk }) {
         {d.native && (
           <button className="secondary" onClick={() => d.modal('device')}>
             <Terminal size={15} />
-            项目环境{d.env?.project?.some((x) => !x.tool) && ' · 有未检测到的工具'}
+            项目环境{!d.env?.scanning && d.env?.project?.some((x) => !x.tool) && ' · 有未检测到的工具'}
           </button>
         )}
         {d.project?.kind === 'private' && (

@@ -4,15 +4,14 @@ import { join, parse, resolve } from 'node:path'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
-import { generateKeyPairSync, randomInt, randomUUID } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { startHost } from '../server/host.mjs'
 import { deviceAuth } from '../server/native.mjs'
-import { sha } from '../server/security.mjs'
 import { b64, serveRelay, connectRelay } from '../shared/relay.mjs'
 import nacl from 'tweetnacl'
 
-import { FakeRpc } from './fixture.mjs'
+import { FakeRpc, loopbackPorts } from './fixture.mjs'
 class Client {
   q = []
   history = []
@@ -28,9 +27,9 @@ class Client {
   send(m) {
     this.s.send(JSON.stringify(m))
   }
-  async wait(type) {
+  async wait(type, timeout = 3500) {
     const time = Date.now()
-    while (Date.now() - time < 3500) {
+    while (Date.now() - time < timeout) {
       const index = this.q.findIndex((x) => x.type === type)
       if (index >= 0) return this.q.splice(index, 1)[0]
       await new Promise((r) => setTimeout(r, 10))
@@ -44,8 +43,7 @@ async function rig(t) {
   mkdirSync(dist)
   writeFileSync(join(dist, 'index.html'), 'public client')
   writeFileSync(join(dir, 'private.txt'), 'private launch code')
-  const port = randomInt(25000, 40000),
-    gatewayPort = port + 1
+  const [port, gatewayPort] = await loopbackPorts()
   const procs = []
   const host = await startHost({
     port,
@@ -126,6 +124,19 @@ test('public server cannot serve launch files, source, admin endpoints or a cros
     const [err] = await once(ws, 'error')
     assert.match(err.message, /403/)
   }
+})
+test('host authentication finishes before local tool discovery and discovery never exposes paths', async (t) => {
+  const { own } = await rig(t)
+  const early = await own.wait('environment')
+  assert(early.ready)
+  const updated = await own.wait('deviceInfo', 15000)
+  assert.equal(updated.info.scanning, false)
+  assert(updated.info.tools.every((name) => /^[a-z0-9]+$/.test(name)))
+  assert.equal(updated.info.project, undefined)
+  assert(
+    own.history.findIndex((m) => m.type === 'environment') <
+      own.history.findIndex((m) => m.type === 'deviceInfo'),
+  )
 })
 test('local socket rejects an invalid launcher credential', async (t) => {
   const { origin } = await rig(t)
