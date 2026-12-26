@@ -157,7 +157,7 @@ export class CodexProcess extends EventEmitter {
       } else if (m.method) this.emit('event', m)
     })
     await this.call('initialize', {
-      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.0.1' },
+      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.0.2' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.send({ method: 'initialized', params: {} })

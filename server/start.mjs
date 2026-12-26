@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { startHost } from './host.mjs'
 import { safeMessage } from './security.mjs'
+import { privateHome } from './private-home.mjs'
 
 const base = fileURLToPath(new URL('..', import.meta.url))
 const mode = process.argv[2] || 'owner'
@@ -31,6 +32,7 @@ if (!existsSync(join(dist, 'index.html'))) {
 }
 let running
 try {
+  privateHome(dir)
   running = await startHost({
     owner,
     dist,
