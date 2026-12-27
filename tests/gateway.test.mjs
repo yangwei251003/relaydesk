@@ -280,6 +280,65 @@ test('authorization requires local confirmation matching the device number', asy
   await own.wait('error')
   assert(!host.hub.db.allowed(d.id))
 })
+for (const kind of ['web', 'native']) {
+  test(kind + ' pairing hides host metadata and rejects owner actions', async (t) => {
+    const { pair, host, own } = await rig(t)
+    const other = await pair()
+    const hub = host.hub
+    const plan = randomUUID()
+    const meter = randomUUID()
+    hub.modelInfo.plan = plan
+    hub.limits = [{ id: meter }]
+    const { c, id, code } = await pair(kind)
+    const ready = c.history.find((m) => m.type === 'ready')
+    assert.equal(ready.kind, kind)
+    assert.equal(ready.device.id, id)
+    assert.deepEqual(Object.keys(ready.device).sort(), ['id', 'name', 'until'])
+    assert.deepEqual(Object.keys(ready).sort(), [
+      'device',
+      'kind',
+      'models',
+      'parallel',
+      'portable',
+      'protocol',
+      'receiptHeartbeat',
+      'type',
+    ])
+    const ownerSecret = new URLSearchParams(new URL(host.url).hash.slice(1)).get('local')
+    assert(ownerSecret)
+    own.send({ type: 'admin', action: 'newCode', days: 7 })
+    const pending = await own.wait('invitation')
+    const expiry = hub.snapshot().codeExpiry
+    const grant = hub.db.getDevice(other.id).until
+    assert.equal(hub.snapshot().plan, plan)
+    assert.equal(hub.snapshot().limits[0].id, meter)
+    assert(expiry > Date.now())
+    for (const action of [
+      'prepareInvite',
+      'newCode',
+      'cancelCode',
+      'approve',
+      'extend',
+      'pause',
+      'revoke',
+      'stopAll',
+      'tunnel',
+      'shutdown',
+    ]) {
+      c.send({ type: 'admin', action, id: other.id, days: 90 })
+      assert.equal((await c.wait('error')).at, 'admin')
+    }
+    assert.equal(hub.snapshot().codeExpiry, expiry)
+    assert.equal(hub.db.getDevice(other.id).until, grant)
+    assert(hub.db.allowed(other.id) && hub.db.allowed(id))
+    assert.equal(hub.snapshot().devices.filter((d) => d.online).length, 2)
+    const packets = JSON.stringify(c.history)
+    for (const value of [ownerSecret, other.id, plan, meter, hub.db.get('owner'), code, pending.code]) {
+      assert(!packets.includes(value))
+    }
+    assert(!c.history.some((m) => ['admin', 'invitation', 'localReady'].includes(m.type)))
+  })
+}
 test('separate devices are isolated, the owner sees metadata and can stop exactly one', async (t) => {
   const { pair, own, host, procs } = await rig(t)
   const a = await pair(),
