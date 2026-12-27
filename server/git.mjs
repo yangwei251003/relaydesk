@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { realpathSync, existsSync } from 'node:fs'
 import { resolve, join, relative, isAbsolute } from 'node:path'
 import { guard, DeskError } from './security.mjs'
+import { commandEnv, locate } from './commands.mjs'
 import { blocked, validateFolder } from './codex.mjs'
 const execute = promisify(execFile)
 const flags = [
@@ -17,29 +18,18 @@ const flags = [
   'color.ui=false',
 ]
 async function git(cwd, args) {
-  const env = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_OPTIONAL_LOCKS: '0',
-    GIT_PAGER: 'cat',
-    LC_ALL: 'C',
-  }
-  for (const k of [
-    'GIT_DIR',
-    'GIT_WORK_TREE',
-    'GIT_CONFIG',
-    'GIT_EXTERNAL_DIFF',
-    'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY',
-    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  ])
-    delete env[k]
+  const env = { ...commandEnv(), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
+  const file = locate('git', cwd)
+  guard(process.platform !== 'win32' || /\.exe$/i.test(file), '请安装 Git for Windows')
   try {
-    const { stdout } = await execute(
-      process.platform === 'win32' ? 'git.exe' : 'git',
-      [...flags, ...args],
-      { cwd, env, timeout: 6000, windowsHide: true, encoding: 'utf8', maxBuffer: 1500000 },
-    )
+    const { stdout } = await execute(file, [...flags, ...args], {
+      cwd,
+      env,
+      timeout: 6000,
+      windowsHide: true,
+      encoding: 'utf8',
+      maxBuffer: 1500000,
+    })
     return stdout
   } catch (e) {
     throw new DeskError(

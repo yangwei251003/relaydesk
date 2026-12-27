@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Channel, entry, invited, hasSaved, localMode, cleanLink } from './connection'
+import { Channel, entry, invited, hasSaved, localMode, cleanLink, openAdmin } from './connection'
 import { loadAll, put, remove, localGet, localSet, cleanError } from './data'
 import * as fs from './files'
+import { retain, removeSources, getSource, clearSources } from './attachments'
 import { createPatch } from 'diff'
 import type {
   GitStatus,
@@ -31,6 +32,7 @@ const settings: Preferences = {
   effort: '',
   collapsed: false,
   save: true,
+  attachments: true,
 }
 export function useDesk() {
   const [channel] = useState(() => new Channel())
@@ -42,6 +44,10 @@ export function useDesk() {
   const [status, setStatus] = useState<Status>('idle')
   const [connection, setConnection] = useState<Entry>(entry)
   const [reason, setReason] = useState('')
+  const [route, setRoute] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const inviteBoot = useRef(false)
+  const restoring = useRef(false)
   const [check, setCheck] = useState('')
   const [admin, setAdmin] = useState<AdminInfo>()
   const [invite, setInvite] = useState<Invite>()
@@ -68,6 +74,10 @@ export function useDesk() {
   const [picked, setPicked] = useState<Extension[]>([])
   const [extensionBusy, setExtensionBusy] = useState(false)
   const [files, setFiles] = useState<DataFile[]>([])
+  const [attachment, setAttachment] = useState<DataFile>()
+  const [preparing, setPreparing] = useState(false)
+  const preparingNow = useRef(false)
+  const fileGeneration = useRef(0)
   const [tree, setTree] = useState<Record<string, TreeEntry[]>>({})
   const [preview, setPreview] = useState<{ path: string; text: string; diff?: boolean }>()
   const [git, setGit] = useState<GitStatus>()
@@ -77,6 +87,7 @@ export function useDesk() {
   const [mode, setMode] = useState<Mode>(prefs.mode)
   const [mobile, setMobile] = useState(false)
   const [opening, setOpening] = useState(false)
+  const [diagnostic, setDiagnostic] = useState<{ busy: boolean; info: string; scope: string }>()
   const [archived, setArchived] = useState(false)
   const [authorized, setAuthorized] = useState(false)
   const [drag, setDrag] = useState(false)
@@ -121,6 +132,7 @@ export function useDesk() {
   }
   function close() {
     setDialog('')
+    setAttachment(undefined)
     setConfirm(undefined)
   }
   function ensure(title: string, info: string, action: string, fn: () => void) {
@@ -155,6 +167,8 @@ export function useDesk() {
     processing.current = false
   }
   function connectionFail(msg: string) {
+    setRoute('')
+    setRetrying(false)
     final(msg)
     paired.current = false
     setStatus('offline')
@@ -166,6 +180,7 @@ export function useDesk() {
   }
   function connect(data: Entry) {
     try {
+      setRetrying(false)
       const parsed = cleanLink(data.url.trim())
       const next = { name: data.name.trim(), url: parsed.url, code: data.code || parsed.code }
       if (!next.name || next.name.length > 36) throw Error('请输入设备名称')
@@ -184,6 +199,7 @@ export function useDesk() {
       notify('请先停止当前任务')
       return
     }
+    fileGeneration.current++
     setActive('')
     setDraft('')
     setPicked([])
@@ -268,7 +284,20 @@ export function useDesk() {
       pendingChat.current = ''
     }
   }
-  async function openFolder(kind: 'private' | 'disk' | 'native', value = '') {
+  async function saveMemory(memory: string, recall: boolean) {
+    if (!project || memory.length > 5000) return
+    const next = { ...project, memory: memory.trim(), recall }
+    try {
+      await put('projects', next)
+      setProjects((items) => items.map((x) => (x.id === next.id ? next : x)))
+      if (currentProject.current?.id === next.id) currentProject.current = next
+      close()
+      notify('项目记忆已保存在此设备')
+    } catch {
+      notify('项目记忆保存失败，请检查浏览器可用空间')
+    }
+  }
+  async function openFolder(kind: 'private' | 'disk' | 'native', value = '', newName?: string) {
     if (busy || opening) return
     setOpening(true)
     pendingChat.current = ''
@@ -279,7 +308,7 @@ export function useDesk() {
           modal('connect')
           return
         }
-        send({ type: 'folder', path: value })
+        send({ type: 'folder', path: value, newName })
         return
       }
       const p = kind === 'disk' ? await fs.selectDisk(value) : await fs.privateProject(value)
@@ -362,6 +391,7 @@ export function useDesk() {
         history.current = history.current.filter((x) => x.id !== c.id)
         setChats(history.current)
         void remove('chats', c.id)
+        void removeSources(c.id).catch(() => notify('未能清理附件，可在设置中重试'))
         if (c.id === active) setActive('')
       },
     )
@@ -403,9 +433,22 @@ export function useDesk() {
   }
   async function attach(incoming: File[]) {
     if (!incoming.length) return
+    if (preparingNow.current) return notify('请等待上一批附件处理完成')
+    preparingNow.current = true
+    const generation = fileGeneration.current
+    setPreparing(true)
     try {
       if (files.length + incoming.length > 8) throw Error('最多可添加 8 个附件')
-      const a = await Promise.all(incoming.map(fs.attach))
+      const a: DataFile[] = []
+      for (let i = 0; i < incoming.length; i += 2) {
+        const items = await Promise.all(
+          incoming
+            .slice(i, i + 2)
+            .map(async (source) => ({ ...(await fs.attach(source)), id: crypto.randomUUID(), source })),
+        )
+        a.push(...items)
+      }
+      if (generation !== fileGeneration.current) return
       setFiles((old) => {
         const next = old.concat(a)
         if (next.length > 8 || next.reduce((n, f) => n + f.data.length, 0) > 8500000) {
@@ -416,7 +459,31 @@ export function useDesk() {
       })
     } catch (e) {
       notify(cleanError(e))
+    } finally {
+      setPreparing(false)
+      preparingNow.current = false
     }
+  }
+  async function viewAttachment(id: string) {
+    try {
+      const source = await getSource(id)
+      setAttachment({ ...(await fs.attach(source)), id, source })
+      modal('attachment')
+    } catch (e) {
+      notify(cleanError(e))
+    }
+  }
+  function purgeFiles() {
+    ensure(
+      '清空此浏览器的附件副本？',
+      '已保存的附件副本会被删除。对话文字和磁盘上的原文件保留。',
+      '清空副本',
+      () => {
+        void clearSources()
+          .then(() => notify('已清空本地附件副本'))
+          .catch(() => notify('清理失败，请检查浏览器存储'))
+      },
+    )
   }
   async function importSkill(f: File) {
     try {
@@ -501,7 +568,7 @@ export function useDesk() {
     const { id, proposal } = approval
     setApproval(undefined)
     let text = ok ? '用户已同意' : '用户拒绝了此操作。请不要重复请求。'
-    if (ok && proposal) {
+    if (ok && proposal && !native) {
       try {
         if (!currentProject.current?.folder) throw Error('项目已断开')
         await fs.commit(currentProject.current.folder, proposal)
@@ -527,7 +594,7 @@ export function useDesk() {
     void requestNext()
   }
   async function submit() {
-    if (busy || activeRun.current) return
+    if (busy || activeRun.current || preparingNow.current) return
     const prompt = draft.trim() || (files.length ? '请分析这些附件。' : '')
     if (!prompt) {
       composer.current?.focus()
@@ -578,15 +645,33 @@ export function useDesk() {
     }
     const context = c.messages
       .filter((x) => ['assistant', 'user'].includes(x.role))
-      .slice(-8)
-      .map(({ role, text }) => ({ role, text: text.slice(-4900) }))
+      .slice(-16)
+      .map(({ role, text }) => ({ role, text: text.slice(-2980) }))
+    const recall =
+      project?.recall && prefs.save
+        ? history.current
+            .filter((x) => x.project === project.id && x.id !== c.id && !x.archived)
+            .sort((a, b) => b.updated - a.updated)
+            .slice(0, 4)
+            .map((x) =>
+              [
+                x.title,
+                ...x.messages
+                  .filter((m) => m.role === 'user' || m.role === 'assistant')
+                  .slice(-2)
+                  .map((m) => m.role + ' ' + m.text.slice(-620)),
+              ].join('\n'),
+            )
+            .join('\n\n')
+        : ''
+    const remember = prefs.save && prefs.attachments
     const msg: Message = {
       role: 'user',
       text: prompt,
       at: now,
       files: files
-        .map(({ name, kind }) => ({ name, kind }))
-        .concat(picked.map((x) => ({ name: x.name, kind: x.kind as any }))),
+        .map(({ name, kind, id }) => ({ name, kind, id: remember ? id : undefined }))
+        .concat(picked.map((x) => ({ name: x.name, kind: x.kind as any, id: undefined }))),
     }
     changeChat(c.id, (x) => ({ ...x, updated: now, mode, messages: [...x.messages, msg] }))
     activeRun.current = c.id
@@ -599,6 +684,7 @@ export function useDesk() {
       chat: c.id,
       prompt,
       context,
+      memory: [project?.memory, recall].filter(Boolean).join('\n\n').slice(0, 11000),
       mode,
       project: !!project,
       scope: native ? project?.path : project?.id,
@@ -609,6 +695,8 @@ export function useDesk() {
       skill: activeSkills,
     }
     if (send({ type: 'start', task })) {
+      if (remember && files.length)
+        void retain(c.id, files).catch(() => notify('本机存储不可用，此次附件未保存'))
       setDraft('')
       setFiles([])
       setPicked([])
@@ -621,12 +709,14 @@ export function useDesk() {
   function handle(m: Wire) {
     switch (m.type) {
       case 'connecting':
+        setRetrying(false)
         setReason('')
         setStatus('connecting')
         break
       case 'localReady':
         setRole(m.role)
         if (m.role === 'owner') {
+          if (openAdmin) modal('admin')
           setDevice({ id: 'owner', name: '主机', until: 0 })
           setStatus('connecting')
         } else {
@@ -641,6 +731,10 @@ export function useDesk() {
       case 'deviceInfo':
         setEnv(m.info)
         break
+      case 'selfTest':
+        if (native && m.scope === currentProject.current?.path)
+          setDiagnostic({ busy: false, info: m.info, scope: m.scope })
+        break
       case 'environment':
         setEnv(m.info)
         setModels(m.models)
@@ -654,12 +748,15 @@ export function useDesk() {
         }
         break
       case 'pending':
+        setRetrying(false)
         setStatus('pending')
         setCheck(m.check)
         setReason('')
         modal('connect')
         break
       case 'ready':
+        setRetrying(false)
+        setRoute('relay')
         setStatus('connected')
         setDevice(m.device)
         setConnection((c) => ({ ...c, code: '' }))
@@ -675,16 +772,51 @@ export function useDesk() {
         connectionFail(m.reason)
         if (!localMode || role !== 'owner') modal('connect')
         break
+      case 'retrying':
+        final('连接中断，任务不会自动重跑。重新连接后可继续对话。')
+        setRetrying(true)
+        setRoute('')
+        setDevice(undefined)
+        setCheck('')
+        setOpening(false)
+        setExtensionBusy(false)
+        setStatus('connecting')
+        setReason(m.reason + '。约 ' + Math.ceil(m.ms / 1000) + ' 秒后自动重连。')
+        break
+      case 'route':
+        setRoute(m.path)
+        break
+      case 'sending':
+        if (activeRun.current && m.remaining > 0)
+          setBusyText('加密传输中 · 剩余 ' + Math.ceil(m.remaining / 1024) + ' KB')
+        break
+      case 'notice':
+        notify(m.name + ' · ' + m.action)
+        if (m.action === '申请配对' && !activeRun.current) modal('admin')
+        break
+      case 'showInvite':
+        if (openAdmin) inviteBoot.current = true
+        break
       case 'admin':
         setAdmin(m as AdminInfo)
-        if (!m.codeExpiry) setInvite(undefined)
+        setInvite((old) => (old?.expires === m.codeExpiry ? old : undefined))
+        if (inviteBoot.current && m.plan && ['online', 'fixed'].includes(m.network)) {
+          inviteBoot.current = false
+          if (!m.codeExpiry) adminOp('newCode', { days: 30, minutes: 60 })
+        }
+        if (role === 'owner' && m.problem && !m.plan) {
+          setReason(m.problem)
+          setStatus('offline')
+        } else if (role === 'owner' && m.plan && status === 'offline') send({ type: 'retry' })
         break
       case 'invitation':
         setInvite(m as Invite)
         break
       case 'folder': {
+        setDiagnostic(undefined)
         const existing = projects.find((x) => x.path === m.path)
         startProject({
+          ...existing,
           id: existing?.id || crypto.randomUUID(),
           kind: 'native',
           path: m.path,
@@ -726,6 +858,19 @@ export function useDesk() {
       case 'activity':
         setBusyText(m.label)
         break
+      case 'localActivity':
+        if (activeRun.current) {
+          append({ role: 'activity', text: m.label })
+          setBusyText(m.label)
+        }
+        break
+      case 'localChange': {
+        const p = m.proposal
+        const diff = p.folder ? '' : createPatch(p.path, p.previous || '', p.next).slice(0, 50000)
+        append({ role: 'activity', text: '已在本机应用 ' + p.path, changes: [{ path: p.path, diff }] })
+        void list()
+        break
+      }
       case 'delta':
       case 'message':
         changeChat(activeRun.current, (c) => {
@@ -765,6 +910,7 @@ export function useDesk() {
         }
         break
       case 'error':
+        if (m.at === 'selfTest') setDiagnostic(undefined)
         setOpening(false)
         setExtensionBusy(false)
         if (['connect', 'localAuth', 'retry'].includes(m.at)) {
@@ -778,6 +924,22 @@ export function useDesk() {
     }
   }
   channel.on = handle
+  useEffect(() => {
+    if (
+      !native ||
+      !loaded ||
+      !connected ||
+      restoring.current ||
+      busy ||
+      opening ||
+      currentProject.current
+    )
+      return
+    restoring.current = true
+    if (openAdmin && role === 'owner') return
+    const last = projects.find((x) => x.id === localGet('lastProject', ''))
+    if (last?.kind === 'native' && last.path) void chooseProject(last)
+  }, [native, loaded, connected, role, projects, busy, opening])
   useEffect(() => {
     let live = true
     Promise.all([loadAll<Chat>('chats'), loadAll<Project>('projects'), loadAll<Extension>('skills')])
@@ -892,6 +1054,13 @@ export function useDesk() {
     return () => window.removeEventListener('keydown', keys)
   })
   return {
+    preparing,
+    attachment,
+    viewAttachment,
+    purgeFiles,
+    retrying,
+    route,
+    saveMemory,
     git,
     role,
     native,
@@ -932,6 +1101,12 @@ export function useDesk() {
     extensionBusy,
     importProject,
     opening,
+    diagnostic,
+    testHere() {
+      if (!native || !project?.path || busy || !connected) return
+      if (send({ type: 'selfTest', scope: project.path }))
+        setDiagnostic({ busy: true, scope: project.path, info: '' })
+    },
     setOpening,
     showFiles,
     setShowFiles,

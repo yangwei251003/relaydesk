@@ -7,7 +7,7 @@ import { psBinary, psEnv } from './codex.mjs'
 import { DeskError, guard } from './security.mjs'
 
 const allowed =
-  /^(?:desktop\.ini|\.DS_Store|open\.html|empty|codex-logs|devices\.sqlite(?:-shm|-wal|-journal)?|device\.pem|connection\.json|relay\.json|relay-private\.key|project\.json|db-recovery\.dpapi)$/
+  /^(?:desktop\.ini|\.DS_Store|open\.html|empty|codex-logs|devices\.sqlite(?:-shm|-wal|-journal)?|device\.pem|connection\.json|plugins\.json|relay\.json|relay-private\.key|project\.json|db-recovery\.dpapi)$/
 const restrict = String.raw`
 $ErrorActionPreference='Stop'
 $dir=Get-Item -Force -LiteralPath $env:RELAYDESK_STATE

@@ -1,3 +1,4 @@
+import { makeLink } from '../shared/relay.mjs'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -30,14 +31,18 @@ import { Modal, CopyButton, spin } from './visual'
 import { Patch } from './Conversation'
 import { Admin } from './Admin'
 import { builtins, clientLink, unixLink, repo, modes } from './options'
-import { cleanError, timeAgo } from './data'
+import { cleanError, timeAgo, download } from './data'
 import { canPick, prepare, commit } from './files'
 import { cleanLink, direct } from './connection'
 import type { Extension } from './types'
 
 export function Dialogs({ d }: { d: Desk }) {
+  const [memo, setMemo] = useState(d.project?.memory || '')
+  const [recall, setRecall] = useState(!!d.project?.recall)
   const [query, setQuery] = useState('')
   const [folder, setFolder] = useState('')
+  const [newName, setNewName] = useState('')
+  const [createProject, setCreateProject] = useState(false)
   const [isFolder, folderKind] = useState(false)
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
@@ -84,9 +89,11 @@ export function Dialogs({ d }: { d: Desk }) {
               <div>
                 <strong>只连接你自己的设备</strong>
                 <p>
-                  {local
-                    ? '由这台电脑的官方 Codex 运行，需要登录与主机相同的账号。'
-                    : '用主机的 Codex 处理请求，文件读写在此设备执行。'}
+                  {d.role === 'owner'
+                    ? '请在这台主机的官方 Codex 登录后重新检测。'
+                    : local
+                      ? '主机提供模型。本机读写文件和执行命令，无需安装或登录 Codex。'
+                      : '只需主机登录 Codex。可直接在浏览器中打开项目和确认文件修改。'}
                 </p>
               </div>
             </div>
@@ -140,18 +147,29 @@ export function Dialogs({ d }: { d: Desk }) {
             {d.reason && <div className="warning">{d.reason}</div>}
             <div className="hint privacy">
               <LockKeyhole size={15} />
-              {local
-                ? '网页不接收你的 ChatGPT 密码。首次登录请直接在本机官方 Codex 中完成。'
-                : '只需主机生成的链接和配对码。此页面不会索取密码、API 密钥或登录令牌。'}
+              {d.role === 'owner'
+                ? '请只在官方 Codex 中登录。'
+                : '历史记录保存在此浏览器。任务需要的内容会经加密连接发送到主机，再交给模型。'}
             </div>
-            <button className="text-button" onClick={() => d.modal('download')}>
-              <CircleHelp size={15} />
-              首次使用或需要本机终端？
-            </button>
+            {!local && (
+              <button className="choice slim connector-choice" onClick={() => d.modal('download')}>
+                <Terminal size={16} />
+                <span>
+                  要运行本机命令？<small>下载免登录连接器，使用本机 Git 和开发工具</small>
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            )}
+            {local && (
+              <button className="text-button" onClick={() => d.modal('download')}>
+                <CircleHelp size={15} />
+                查看连接说明
+              </button>
+            )}
           </>
         ),
         <>
-          {d.status === 'pending' ? (
+          {d.status === 'pending' || d.retrying ? (
             <button
               className="secondary"
               onClick={() => {
@@ -159,7 +177,7 @@ export function Dialogs({ d }: { d: Desk }) {
                 d.close()
               }}
             >
-              取消配对
+              {d.retrying ? '停止重连并断开' : '取消配对'}
             </button>
           ) : (
             <>
@@ -194,7 +212,7 @@ export function Dialogs({ d }: { d: Desk }) {
               >
                 <FolderOpen />
                 <span>
-                  选择本机文件夹<small>在这台电脑运行 Codex、Git 和项目工具</small>
+                  选择本机文件夹<small>在这台电脑读写文件、运行 Git 和项目工具</small>
                 </span>
                 {d.opening ? spin : <ChevronRight />}
               </button>
@@ -218,8 +236,36 @@ export function Dialogs({ d }: { d: Desk }) {
                   打开目录
                 </button>
               )}
+              <button className="choice slim" onClick={() => setCreateProject(!createProject)}>
+                <FolderPlus />
+                <span>
+                  新建本机项目<small>在此电脑上创建并打开一个空文件夹</small>
+                </span>
+                <ChevronRight />
+              </button>
+              {createProject && (
+                <>
+                  <label className="field">
+                    新项目名称
+                    <input
+                      aria-label="新项目名称"
+                      maxLength={160}
+                      placeholder="my-project"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    className="primary"
+                    disabled={!newName.trim() || d.opening || d.busy}
+                    onClick={() => d.openFolder('native', folder.trim(), newName.trim())}
+                  >
+                    {folder.trim() ? '在上述目录中创建并打开' : '选择保存位置并创建'}
+                  </button>
+                </>
+              )}
               <p className="hint">
-                仅打开信任的项目。项目配置中的钩子、插件和本机工具可能在官方 Codex 约束下运行。
+                仅打开你信任的项目。连接器会按任务读取项目，执行命令和修改文件前需要你的确认。
               </p>
             </div>
           ) : (
@@ -526,6 +572,102 @@ export function Dialogs({ d }: { d: Desk }) {
           <p className="hint">macOS 设备可用 ⌘ 代替 Ctrl。部分浏览器会优先处理自己的快捷键。</p>
         </div>,
       )
+    case 'attachment': {
+      const f = d.attachment
+      if (!f?.source) return null
+      return modal(
+        f.name,
+        <>
+          {f.kind === 'image' ? (
+            <img
+              style={{ maxWidth: '100%', maxHeight: '47vh', display: 'block', margin: '0 auto' }}
+              src={f.data}
+              alt={f.name}
+            />
+          ) : (
+            <pre className="text-preview">{f.data}</pre>
+          )}
+          <p className="hint">
+            本机原件 · {Math.ceil(f.source.size / 1024)}{' '}
+            KB。预览显示上次提交给模型的图片压缩版或文件文字。
+          </p>
+        </>,
+        <>
+          <button className="secondary" onClick={() => download(f.source!, f.name)}>
+            <Download size={14} />
+            下载原件
+          </button>
+          <button
+            className="primary"
+            disabled={d.busy || d.preparing}
+            onClick={() => {
+              d.close()
+              void d.attach([f.source!])
+            }}
+          >
+            再次添加
+          </button>
+        </>,
+        true,
+      )
+    }
+    case 'memory':
+      return modal(
+        '项目记忆',
+        <>
+          <div className="pair-intro">
+            <div className="host-icon">
+              <BookOpen />
+            </div>
+            <div>
+              <strong>{d.project?.name}</strong>
+              <p>保存在当前浏览器，随此项目的新任务提供给模型。</p>
+            </div>
+          </div>
+          <label className="field">
+            长期笔记 <small>{memo.length} / 5000</small>
+            <textarea
+              aria-label="长期笔记"
+              rows={7}
+              value={memo}
+              maxLength={5000}
+              onChange={(e) => setMemo(e.target.value)}
+              placeholder="记录项目约定、测试方法或需要长期遵守的偏好。不要写密码或密钥。"
+            />
+          </label>
+          <label className="row spaced setting">
+            参考这个项目的近期对话
+            <input
+              type="checkbox"
+              checked={recall}
+              disabled={!d.prefs.save}
+              onChange={(e) => setRecall(e.target.checked)}
+            />
+          </label>
+          <p className="hint">
+            开启后从此项目最近 4
+            段未归档对话各选取末尾两条消息的节选。同一对话会自动衔接最近的上下文。清除浏览器站点数据会移除本地记忆。
+          </p>
+        </>,
+        <>
+          <button
+            className="text-button danger-text"
+            onClick={() => {
+              setMemo('')
+              setRecall(false)
+            }}
+          >
+            清空
+          </button>
+          <div className="stretch" />
+          <button className="secondary" onClick={d.close}>
+            取消
+          </button>
+          <button className="primary" onClick={() => d.saveMemory(memo, recall)}>
+            保存记忆
+          </button>
+        </>,
+      )
     case 'settings':
       return modal(
         '设置',
@@ -567,11 +709,33 @@ export function Dialogs({ d }: { d: Desk }) {
           <p className="hint">
             关闭后不再自动保存新增内容，旧记录仍保留。浏览器历史使用此站点的本地存储，退出配对不会擦除它。
           </p>
+          <label className="row spaced setting">
+            <span>在本机保留对话附件原件</span>
+            <input
+              type="checkbox"
+              disabled={!d.prefs.save}
+              checked={d.prefs.save && d.prefs.attachments}
+              onChange={(e) => d.config({ attachments: e.target.checked })}
+            />
+          </label>
+          <div className="row spaced">
+            <p className="hint">可以点击历史消息里的附件再次使用。</p>
+            <button className="text-button" onClick={d.purgeFiles}>
+              清空本地副本
+            </button>
+          </div>
           <button className="choice slim" onClick={() => d.modal('device')}>
             <MonitorSmartphone />
             <span>设备与运行环境</span>
             <ChevronRight />
           </button>
+          {d.project && (
+            <button className="choice slim" onClick={() => d.modal('memory')}>
+              <BookOpen />
+              <span>项目记忆</span>
+              <ChevronRight />
+            </button>
+          )}
           <button className="choice slim" onClick={() => d.modal('shortcuts')}>
             <Command />
             <span>键盘快捷键</span>
@@ -615,7 +779,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.0.2 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.1.0 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>
@@ -640,16 +804,42 @@ export function Dialogs({ d }: { d: Desk }) {
           {d.reason && <div className="warning">{d.reason}</div>}
           <div className="fact-list">
             <div>
-              模型来源 <strong>{d.native ? '当前设备登录的 Codex' : '已配对的主机 Codex'}</strong>
+              模型来源 <strong>{d.role === 'owner' ? '当前主机的 Codex' : '已配对的主机 Codex'}</strong>
             </div>
             <div>
               项目位置 <strong>{d.project?.name || '尚未选择'}</strong>
             </div>
             <div>
-              命令与 Git <strong>{d.native ? '由本机 Codex 沙箱执行' : '需要本机连接器'}</strong>
+              命令与 Git{' '}
+              <strong>
+                {d.role === 'owner'
+                  ? '本机 Codex 沙箱'
+                  : d.native
+                    ? '本机执行，逐条批准'
+                    : '需要本机连接器'}
+              </strong>
             </div>
             <div>
-              技能和插件 <strong>{d.native ? '来自本机 Codex' : '内置及导入的指令技能'}</strong>
+              技能和插件{' '}
+              <strong>
+                {d.role === 'owner'
+                  ? '来自主机 Codex'
+                  : d.native
+                    ? '本机技能和项目工具'
+                    : '内置及导入的指令技能'}
+              </strong>
+            </div>
+            <div>
+              连接方式{' '}
+              <strong>
+                {d.role === 'owner'
+                  ? '本机'
+                  : d.connected
+                    ? d.route === 'direct'
+                      ? '设备直连 · 已加密'
+                      : '主机连接 · 已加密'
+                    : '未连接'}
+              </strong>
             </div>
             {d.device?.until ? (
               <div>
@@ -657,6 +847,29 @@ export function Dialogs({ d }: { d: Desk }) {
               </div>
             ) : null}
           </div>
+          {d.native && d.role === 'client' && d.connected && (
+            <>
+              <button
+                className="choice slim"
+                disabled={d.busy || !!d.diagnostic?.busy}
+                onClick={() => (d.project?.path ? d.testHere() : d.modal('project'))}
+              >
+                <Terminal />
+                <span>
+                  {d.project?.path ? '本机运行自检' : '先打开本机项目'}
+                  <small>用本机 Node.js 写入、读回并清理一个临时文件，不调用模型。</small>
+                </span>
+                {d.diagnostic?.busy ? spin : <ChevronRight />}
+              </button>
+              {d.diagnostic?.info && d.diagnostic.scope === d.project?.path && (
+                <div className="hint" role="status" style={{ overflowWrap: 'anywhere' }}>
+                  自检通过 · {d.diagnostic.info}
+                  <br />
+                  {d.diagnostic.scope}
+                </div>
+              )}
+            </>
+          )}
           {!!d.env?.project?.length && (
             <>
               <div className="section-label">根据当前项目识别</div>
@@ -679,7 +892,7 @@ export function Dialogs({ d }: { d: Desk }) {
           {d.native && d.env ? (
             <>
               <div className="section-label">
-                {d.env.scanning ? '正在检测本机工具…' : '在本机 PATH 中检测到'}
+                {d.env.scanning ? '正在检测本机工具…' : '本机可用工具（含内置运行时）'}
               </div>
               <div className="badges">
                 {d.env.tools.map((t) => (
@@ -692,9 +905,9 @@ export function Dialogs({ d }: { d: Desk }) {
             </>
           ) : null}
           <p className="hint">
-            {d.native
-              ? '本机模式通过官方 Codex 直接向模型服务发送项目上下文。中继仅传授权、设备状态、停止指令与用量。'
-              : '网页模式会把提示、附件和所读文件内容经加密连接发送给主机，由它交给模型。管理界面没有对话或文件查看入口，主机进程处理时能接触明文。'}
+            {d.role === 'owner'
+              ? '关闭网页后，主机工作台仍在后台运行。退出服务、退出 Codex 登录或主机离线后，配对设备将无法使用模型。'
+              : '项目和历史保存在此设备。模型所需的提示、附件、记忆及工具结果会经加密连接发往主机，由主机交给模型。管理页不展示内容，主机进程处理时可接触明文。'}
           </p>
         </>,
         <>
@@ -728,23 +941,23 @@ export function Dialogs({ d }: { d: Desk }) {
               <Terminal />
             </div>
             <div>
-              <strong>让 Codex 在这台电脑上运行</strong>
-              <p>使用本机项目、命令行、Git、Skills 和已配置的插件。</p>
+              <strong>在这台电脑运行项目</strong>
+              <p>只在主机登录 Codex。连接器使用本机文件、开发工具、Git 和技能。</p>
             </div>
           </div>
           <ol className="instructions">
             <li>在主机启动「主机工作台」，进入设备管理，生成本人专用的邀请链接。</li>
             <li>
-              在另一台电脑的官方 Codex 登录同一 ChatGPT
-              账号。下载解压后启动「本机连接器」，在打开的页面粘贴邀请链接。
+              在这台电脑下载并完整解压，双击「本机连接器」。在新页面粘贴完整邀请链接，点击「连接主机」。
             </li>
-            <li>
-              回到主机核对配对数字，确认后在本机选择项目。电脑上的工具与登录权限不会自动复制到其他设备。
-            </li>
+            <li>在主机核对 6 位数字并确认，回到这台电脑选择项目。每次写入和执行命令前请核对内容。</li>
           </ol>
+          {d.connection.url && d.connection.code && (
+            <InviteTransfer url={d.connection.url} code={d.connection.code} />
+          )}
           <p className="hint">
-            手机或暂时不能安装软件时，直接使用网页模式。仅在自己的设备上运行此程序。macOS 和 Linux 需另装
-            Node.js 24.15+ 和官方 Codex。
+            网页和连接器分别配对，一个授权码只能使用一次。Windows x64 包自带 Node.js。macOS 和 Linux 需
+            Node.js 24.15+，执行 sh client.sh。无需登录 ChatGPT。
           </p>
           <div className="download-links">
             <a className="primary" href={clientLink} target="_blank" rel="noreferrer">
@@ -760,9 +973,28 @@ export function Dialogs({ d }: { d: Desk }) {
             </a>
           </div>
         </>,
+        !d.connected ? (
+          <button className="secondary" onClick={() => d.modal('connect')}>
+            返回配对
+          </button>
+        ) : undefined,
       )
     default:
       return null
+  }
+}
+
+function InviteTransfer({ url, code }: { url: string; code: string }) {
+  try {
+    const parsed = cleanLink(url)
+    return (
+      <div className="row spaced transfer">
+        <span>粘贴到本机连接器</span>
+        <CopyButton text={makeLink(parsed.url, code)} label="复制完整邀请链接" />
+      </div>
+    )
+  } catch {
+    return null
   }
 }
 
@@ -883,7 +1115,7 @@ function Extensions({ d }: { d: Desk }) {
               ) : tab === 'plugin' ? (
                 <>
                   <Puzzle size={24} />
-                  <p>浏览器不会运行主机插件。使用本机连接器读取当前电脑的官方插件。</p>
+                  <p>使用本机连接器可调用这台电脑的项目工具。主机上的已登录插件仅在主机工作台使用。</p>
                   <button className="secondary" onClick={() => d.modal('download')}>
                     查看连接器
                   </button>
@@ -897,7 +1129,11 @@ function Extensions({ d }: { d: Desk }) {
         <p className="hint">
           {tab === 'skill'
             ? '导入的 Markdown 指令只在选中时随任务发送，不自动执行脚本。请只使用可信内容。'
-            : '仅显示官方接口报告的已安装项。选择后以插件提及方式发送，具体功能取决于此设备的插件授权。'}
+            : d.role === 'owner'
+              ? '显示官方接口返回的已安装插件，实际功能取决于插件授权。'
+              : d.role === 'client'
+                ? '仅在本轮启用选中的工具，调用前需要确认。自定义 MCP 插件由此电脑的 plugins.json 配置。'
+                : '官方账号插件不会跨设备转移。可在连接器内使用这台电脑授权的项目工具。'}
         </p>
       </div>
       <footer className="actions">

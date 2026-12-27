@@ -1,6 +1,8 @@
 import { access } from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { spawn, execFileSync } from 'node:child_process'
+import { temporaryLogs } from './runtime-logs.mjs'
+import { constants, lstatSync } from 'node:fs'
+import { sensitive as blocked, invalidName } from '../shared/paths.mjs'
+import { spawn, execFileSync, execFile } from 'node:child_process'
 import { existsSync, realpathSync, statSync, readdirSync } from 'node:fs'
 import { delimiter, join, resolve, parse, isAbsolute, relative } from 'node:path'
 import { homedir, platform, arch, release } from 'node:os'
@@ -78,6 +80,17 @@ export function codexPath() {
   return candidates.find(checkBinary)
 }
 
+function modelEnv() {
+  const env = { ...process.env }
+  for (const k of Object.keys(env))
+    if (
+      /^(OPENAI_API_KEY|OPENAI_BASE_URL|CODEX_API_KEY|CODEX_ACCESS_TOKEN|RELAYDESK_.+|VERCEL_ACCESS_TOKEN|GH_TOKEN|GITHUB_TOKEN|SUPABASE_ACCESS_TOKEN|CODEX_GITHUB_MCP_TOKEN|NODE_OPTIONS)$/i.test(
+        k,
+      )
+    )
+      delete env[k]
+  return env
+}
 export class CodexProcess extends EventEmitter {
   #proc
   #pending = new Map()
@@ -103,17 +116,12 @@ export class CodexProcess extends EventEmitter {
     return this.#init
   }
   async #start() {
+    if (this.exe && !checkBinary(this.exe)) this.exe = codexPath()
     guard(this.exe, '未找到官方 Codex。请安装或更新 Codex 桌面版或 CLI')
-    const env = { ...process.env }
-    for (const k of Object.keys(env))
-      if (
-        /^(OPENAI_API_KEY|OPENAI_BASE_URL|CODEX_API_KEY|RELAYDESK_.+|VERCEL_ACCESS_TOKEN|GH_TOKEN|GITHUB_TOKEN|SUPABASE_ACCESS_TOKEN|CODEX_GITHUB_MCP_TOKEN|NODE_OPTIONS)$/i.test(
-          k,
-        )
-      )
-        delete env[k]
+    const env = modelEnv()
     const args = ['app-server', '--listen', 'stdio://', '--forced-login-method', 'chatgpt']
-    if (this.logDir) args.push('--log-dir', this.logDir)
+    const logs = this.logDir ? temporaryLogs(this.logDir) : null
+    if (logs) args.push('--log-dir', logs.path)
     const p = (this.#proc = spawn(this.exe, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
@@ -121,6 +129,7 @@ export class CodexProcess extends EventEmitter {
       windowsHide: true,
       shell: false,
     }))
+    if (logs) p.once('close', logs.cleanup)
     p.stderr.resume()
     const onExit = () => {
       if (this.#proc === p) this.close()
@@ -157,7 +166,7 @@ export class CodexProcess extends EventEmitter {
       } else if (m.method) this.emit('event', m)
     })
     await this.call('initialize', {
-      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.0.2' },
+      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.1.0' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.send({ method: 'initialized', params: {} })
@@ -189,6 +198,27 @@ export class CodexProcess extends EventEmitter {
       guard(this.models.length, '未能取得可用模型')
     }
     return this.account
+  }
+  // Independent official CLI status sees a logout even if an existing
+  // app-server is still holding a previously valid session in memory.
+  async checkLogin() {
+    const signedIn = await new Promise((done) => {
+      execFile(
+        this.exe,
+        ['login', 'status'],
+        {
+          cwd: this.cwd,
+          env: modelEnv(),
+          timeout: 8000,
+          encoding: 'utf8',
+          windowsHide: true,
+          maxBuffer: 16384,
+        },
+        (err, out, diag) => done(!err && /chatgpt/i.test(out + diag)),
+      )
+    })
+    guard(signedIn, '请在主机的官方 Codex 重新登录 ChatGPT')
+    return this.refresh()
   }
   async usage() {
     const res = await this.call('account/rateLimits/read', {}, 10000)
@@ -292,7 +322,7 @@ async function discoverTools() {
     'make',
   ]
 
-  const found = new Set()
+  const found = new Set(['node'])
   let i = 0
   async function worker() {
     while (i < paths.length) {
@@ -328,6 +358,18 @@ export function validateFolder(raw) {
   }
   const home = realpathSync(homedir())
   const canonical = path.replaceAll('\\', '/')
+  const appDir = resolve(
+    process.env.RELAYDESK_HOME ||
+      join(process.env.LOCALAPPDATA || join(home, '.local/share'), 'Relaydesk'),
+  )
+  const statePath = relative(existsSync(appDir) ? realpathSync(appDir) : appDir, path)
+  guard(
+    isAbsolute(statePath) ||
+      statePath === '..' ||
+      statePath.startsWith('../') ||
+      statePath.startsWith('..\\'),
+    '工作台的运行目录不能作为项目',
+  )
   guard(
     path !== parse(path).root &&
       path !== home &&
@@ -338,14 +380,13 @@ export function validateFolder(raw) {
     '请选具体的项目目录，不能使用根目录、系统目录或整个用户目录',
   )
   guard(
-    !/(?:^|[\\/])\.(?:ssh|aws|gnupg|codex|config|git)(?:[\\/]|$)/i.test(path),
+    !/(?:^|[\\/])\.(?:ssh|aws|gnupg|codex|config|git|kube|azure|pki|docker)(?:[\\/]|$)/i.test(path),
     '不能将凭据目录作为项目',
   )
   return path
 }
 
-export const blocked =
-  /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|\.ssh|\.aws|\.gnupg|\.codex|.*\.(?:pem|pfx|p12|key)|auth\.json|id_(?:rsa|dsa|ed25519)|credentials(?:\.json)?|node_modules|\.venv|__pycache__|\.next)$/i
+export { blocked }
 export function listLocal(cwd, path = '') {
   const parts = path ? path.split('/') : []
   guard(
@@ -353,11 +394,24 @@ export function listLocal(cwd, path = '') {
       parts.every((p) => p && p !== '.' && p !== '..' && !blocked.test(p) && !/[\\:\0]/.test(p)),
     '不可访问此目录',
   )
-  const f = realpathSync(resolve(cwd, ...parts))
+  guard(validateFolder(cwd) === cwd, '请重新打开项目')
+  let here = cwd
+  for (const part of parts) {
+    here = join(here, part)
+    guard(!invalidName.test(part) && !lstatSync(here).isSymbolicLink(), '不能通过链接读取目录')
+  }
+  const f = realpathSync(here)
+  guard(!relative(f, here), '不能使用目录别名')
   const rel = relative(cwd, f)
   guard(!rel.startsWith('..') && !isAbsolute(rel), '不能离开项目目录')
   return readdirSync(f, { withFileTypes: true })
-    .filter((e) => !e.isSymbolicLink() && !blocked.test(e.name) && (e.isFile() || e.isDirectory()))
+    .filter(
+      (e) =>
+        !e.isSymbolicLink() &&
+        !invalidName.test(e.name) &&
+        !blocked.test(e.name) &&
+        (e.isFile() || e.isDirectory()),
+    )
     .slice(0, 300)
     .map((e) => ({ name: e.name, dir: e.isDirectory() }))
     .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name))

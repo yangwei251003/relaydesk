@@ -88,10 +88,10 @@ test('pause, resume, revoke and restart do not restore a revoked grant', (t) => 
 test('a signature authorizes only a fresh connection challenge and its own device', () => {
   const pair = () => generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
   const nonce = secret(),
-    a = deviceAuth(pair(), nonce, 'A', { name: 'A' })
+    a = deviceAuth(pair(), nonce, { name: 'A' })
   assert.equal(verifyLogin(a, nonce).length, 32)
   assert.throws(() => verifyLogin(a, secret()))
-  const b = deviceAuth(pair(), nonce, 'B', { name: 'B' })
+  const b = deviceAuth(pair(), nonce, { name: 'B' })
   assert.throws(() => verifyLogin({ ...b, sig: a.sig }, nonce))
   assert.throws(() => verifyLogin({ ...b, pub: 'abc' }, nonce))
 })
@@ -221,7 +221,7 @@ test('web mode has no host environment, filesystem, command, plugins or implicit
   assert.deepEqual(cfg.environments, [])
   assert.deepEqual(
     cfg.dynamicTools.map((x) => x.name),
-    ['project_tree', 'read_file', 'find_text', 'write_file', 'replace_text', 'make_folder'],
+    ['project_tree', 'read_file', 'find_text', 'write_file', 'replace_text', 'make_folder', 'ask_user'],
   )
   for (const method of [
     'item/commandExecution/requestApproval',
@@ -246,7 +246,7 @@ test('a server ignoring isolation flags cannot receive the prompt', async (t) =>
 test('web plan is read-only and cross-thread notifications or repeated tool replies are ignored', async (t) => {
   const { rpc, run, body, out } = task(t)
   await run.start({ ...body, mode: 'plan' })
-  assert.equal(rpc.calls[0].params.dynamicTools.length, 3)
+  assert.equal(rpc.calls[0].params.dynamicTools.length, 4)
   rpc.emit('event', {
     method: 'item/agentMessage/delta',
     params: { threadId: 'other', delta: 'private' },

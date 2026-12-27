@@ -1,7 +1,8 @@
 import { randomInt } from 'node:crypto'
 import { WebSocket } from 'ws'
-import { guard, DeskError, secret, safeMessage, Limiter, verifyLogin, same, sha } from './security.mjs'
+import { guard, DeskError, secret, safeMessage, Limiter, verifyLogin, same } from './security.mjs'
 import { TurnRunner } from './tasks.mjs'
+import { createPeer } from './rtc.mjs'
 
 export function send(ws, msg) {
   if (ws.readyState !== WebSocket.OPEN) return
@@ -50,21 +51,83 @@ export class Hub {
   limits = []
   endpoint = ''
   tunnelState = 'local'
-  constructor({ db, newRpc, control, now = Date.now }) {
+  constructor({ db, newRpc, control, now = Date.now, notify = () => {} }) {
+    this.notify = notify
     this.db = db
     this.newRpc = newRpc
     this.control = control
     this.now = now
+    this.idleSince = this.now()
     this.interval = setInterval(() => this.tick(), 4000)
     this.interval.unref()
     this.control.on('closed', () => {
-      this.modelInfo = null
-      this.broadcast()
+      if (!this.closing && !this.standby && this.modelInfo) this.offline('主机 Codex 服务已离线')
+    })
+    this.control.on('event', (m) => {
+      if (
+        !this.closing &&
+        this.modelInfo &&
+        m.method === 'account/updated' &&
+        m.params?.authMode === null
+      )
+        this.offline('主机 Codex 已退出登录')
     })
   }
+  announce(action, p) {
+    const name = this.db.getDevice(p.id)?.name
+    if (!name) return
+    if (action === '已连接') this.db.record('设备连接', p.id)
+    if (!this.limiter.allow(action + p.id, 1, 30000)) return
+    for (const ws of this.admins) send(ws, { type: 'notice', name, action })
+    if (this.limiter.allow('desktop', 5, 60000)) this.notify(action, name)
+  }
+  offline(reason) {
+    if (this.closing) return
+    this.problem = reason
+    this.standby = false
+    this.modelInfo = null
+    this.limits = []
+    this.checkedAt = 0
+    this.retryAfter = this.now() + 15000
+    for (const p of this.connections) this.detach(p, reason, true)
+    if (this.control.running) this.control.close()
+    this.broadcast()
+  }
+  async verify() {
+    if (this.checking) return this.checking
+    if (!this.modelInfo || this.closing) return false
+    this.checking = (async () => {
+      try {
+        const account = await (this.control.checkLogin?.() || this.control.refresh())
+        if (this.closing || !this.modelInfo) return false
+        guard(account?.identity && same(account.identity, this.db.get('owner')), '主机登录账号已变更')
+        this.checkedAt = this.now()
+        return true
+      } catch (e) {
+        this.offline(safeMessage(e))
+        return false
+      }
+    })().finally(() => {
+      this.checking = null
+    })
+    return this.checking
+  }
   async warmup() {
+    if (this.closing) return
+    if (this.warming) return this.warming
+    this.warming = this.loadAccount().finally(() => {
+      this.warming = null
+    })
+    return this.warming
+  }
+  async loadAccount() {
     try {
+      this.standby = false
+      this.idleSince = this.now()
       await this.control.ready()
+      if (this.closing) return
+      await this.control.refresh()
+      if (this.closing) return
       const identity = this.control.account.identity
       const bound = this.db.get('owner')
       guard(
@@ -73,26 +136,32 @@ export class Hub {
       )
       this.db.set('owner', identity)
       this.modelInfo = { models: this.control.models, plan: this.control.account.plan }
+      this.checkedAt = this.now()
       this.problem = null
       this.broadcast()
-      await this.updateUsage()
+      void this.updateUsage()
     } catch (e) {
-      this.modelInfo = null
-      this.problem = safeMessage(e)
-      this.broadcast()
+      this.offline(safeMessage(e))
     }
   }
   async updateUsage() {
-    if (!this.modelInfo) return
+    if (!this.modelInfo || this.closing || this.updating) return
+    this.updating = true
+    this.usageAt = this.now()
     try {
       this.limits = await this.control.usage()
     } catch {
       this.limits = []
     }
+    this.updating = false
     this.broadcast()
   }
   async account() {
-    if (!this.modelInfo) await this.warmup()
+    this.idleSince = this.now()
+    if (this.warming) await this.warming
+    else if (this.standby || (!this.modelInfo && (!this.retryAfter || this.now() >= this.retryAfter)))
+      await this.warmup()
+    if (this.modelInfo && this.now() - this.checkedAt > 5000) await this.verify()
     guard(this.modelInfo, this.problem || '主机服务未就绪')
     return this.db.get('owner')
   }
@@ -103,6 +172,8 @@ export class Hub {
       ...s,
       endpoint: this.endpoint,
       network: this.tunnelState,
+      standby: !!this.standby,
+      invitationDisplayed: !!s.codeExpiry && this.displayedExpiry === s.codeExpiry,
       plan: this.modelInfo?.plan || '',
       problem: this.problem || '',
       limits: this.limits,
@@ -110,7 +181,11 @@ export class Hub {
         const p = this.peers.get(d.id)
         return {
           ...d,
+          tokens: d.tokens + (p?.busy ? p.liveTokens || 0 : 0),
+          liveTokens: p?.busy ? p.liveTokens || 0 : 0,
+          path: p?.ws.direct ? 'direct' : p?.source === 'relay' ? 'relay' : 'local',
           online: !!p,
+          uploading: !!p?.uploading && !p.busy,
           active: !!p?.busy,
           stopping: !!p?.stopping,
           since: p?.since || 0,
@@ -121,7 +196,7 @@ export class Hub {
     }
   }
   broadcast() {
-    if (!this.admins.size) return
+    if (!this.admins.size || this.closing) return
     const frame = this.snapshot()
     for (const ws of this.admins) send(ws, frame)
   }
@@ -130,12 +205,30 @@ export class Hub {
     ws.once('close', () => this.admins.delete(ws))
     send(ws, this.snapshot())
   }
-  adminAction(ws, m) {
+  // Only the authenticated loopback launcher may ask the next admin UI to
+  // display a fresh invitation. Keep this intent out of URLs and log files.
+  takeInviteIntent() {
+    const pending = this.showInviteBefore > this.now()
+    this.showInviteBefore = 0
+    return pending
+  }
+  async adminAction(ws, m) {
     guard(this.admins.has(ws), '仅允许主机管理')
     const { action, id } = m
-    if (action === 'newCode') {
+    if (action === 'prepareInvite') {
+      guard(!this.db.snapshot().codeExpiry, '请先作废当前邀请')
+      this.showInviteBefore = this.now() + 45000
+      send(ws, { type: 'prepared' })
+      return
+    } else if (action === 'inviteShown') {
+      if (m.expires && m.expires === this.db.snapshot().codeExpiry) this.displayedExpiry = m.expires
+      return
+    } else if (action === 'newCode') {
+      await this.account()
+      guard(!this.closing && this.admins.has(ws), '本机管理员已断开')
       guard(this.modelInfo, '主机模型服务尚未就绪')
-      send(ws, { type: 'invitation', ...this.db.issue(m.days) })
+      this.displayedExpiry = 0
+      send(ws, { type: 'invitation', ...this.db.issue(m.days, m.minutes) })
     } else if (action === 'cancelCode') this.db.cancelCode()
     else if (action === 'refresh') {
       void this.warmup()
@@ -146,7 +239,7 @@ export class Hub {
       const p = this.peers.get(id),
         w = this.waiting.get(id)
       if (action === 'stop') {
-        guard(p?.busy, '当前没有运行中的任务')
+        guard(p?.busy || p?.uploading, '当前没有运行中的任务')
         this.stop(p, '主机已停止此任务')
       } else {
         if (action === 'approve')
@@ -179,8 +272,13 @@ export class Hub {
     ws.on('pong', () => {
       p.last = this.now()
     })
-    ws.on('progress', () => {
-      if (p.authorized) p.last = this.now()
+    ws.on('progress', (bytes) => {
+      if (!p.authorized || !p.alive) return
+      p.last = this.now()
+      if (!!p.uploading !== !!bytes) {
+        p.uploading = !!bytes
+        if (!p.busy) this.broadcast()
+      }
     })
     ws.once('close', () => this.detach(p))
     send(ws, { type: 'challenge', nonce: p.challenge, hub: this.db.hubId })
@@ -196,7 +294,7 @@ export class Hub {
           await this.authenticate(p, m)
         } catch (e) {
           if (!this.limiter.allow('failure:' + source, 12, 60000)) this.detach(p, '请求过多，请稍后再试')
-          else this.detach(p, safeMessage(e))
+          else this.detach(p, safeMessage(e), !this.modelInfo)
         }
         return
       }
@@ -209,33 +307,47 @@ export class Hub {
         this.stop(p, '任务已停止')
         return
       }
-      if (m.type === 'answer' && p.kind === 'web') {
+      if (m.type === 'answer') {
         guard(p.runner)
         p.runner.answer(m)
         return
       }
-      if (p.kind === 'native') {
-        if (m.type === 'lease' && len < 256) {
-          this.admit(p)
-          p.lease = secret(18)
-          send(ws, { type: 'lease', id: p.lease })
-        } else if (m.type === 'settle' && len < 256 && p.busy && same(m.id, p.lease)) {
-          this.settle(p, m.tokens)
-        } else throw new DeskError('连接器仅支持授权和状态传递')
+      guard(m.type === 'start', '不允许的操作')
+      guard(this.modelInfo && !this.closing, '主机 Codex 未就绪')
+      if (p.kind === 'native')
+        guard(typeof m.trace === 'string' && /^[-\w]{24}$/.test(m.trace), '请更新本机连接器')
+      this.admit(p)
+      p.trace = p.kind === 'native' ? m.trace : undefined
+      if (this.now() - this.checkedAt > 3000 && !(await this.verify())) return
+      if (!p.alive || !p.busy || !this.modelInfo || p.stopping || !this.db.allowed(p.id)) {
+        if (p.alive && p.busy) {
+          this.settle(p, 0)
+          send(ws, { type: 'done', status: 'interrupted', trace: p.trace })
+        }
         return
       }
-      guard(m.type === 'start', '不允许的操作')
-      this.admit(p)
       if (!p.runner) {
         p.runner = new TurnRunner({
           rpc: this.newRpc(),
           web: true,
+          companion: p.kind === 'native',
+          onUsage: (tokens) => {
+            if (!p.alive || !p.busy || this.closing) return
+            p.liveTokens = tokens
+            this.broadcast()
+          },
+          onAuthError: () => this.offline('主机 Codex 登录已失效'),
           identity: this.db.get('owner'),
-          canRun: () => p.alive && this.peers.get(p.id) === p && this.db.allowed(p.id) && !p.stopping,
+          canRun: () =>
+            p.alive &&
+            !!this.modelInfo &&
+            this.peers.get(p.id) === p &&
+            this.db.allowed(p.id) &&
+            !p.stopping,
           emit: (msg) => {
             if (!p.alive) return
             if (msg.type === 'done') this.settle(p, msg.tokens)
-            send(ws, msg)
+            send(ws, { ...msg, trace: p.trace })
           },
         })
       }
@@ -253,13 +365,10 @@ export class Hub {
     const existing = this.db.getDevice(id)
     if (!this.db.allowed(id) && !m.code)
       throw new DeskError(reasonFor(existing?.status === 'active' ? 'expired' : existing?.status))
-    const identity = await this.account()
+    if (m.kind === 'native') guard(m.protocol === 2, '请下载新版免登录连接器')
+    if (!this.db.allowed(id)) this.db.checkCode(m.code)
+    await this.account()
     guard(p.alive)
-    if (m.kind === 'native')
-      guard(
-        same(m.account, sha(p.challenge + '/' + identity)),
-        '请在此电脑登录与主机相同的 ChatGPT 账号',
-      )
     p.id = id
     p.kind = m.kind
     if (this.db.allowed(id)) {
@@ -273,6 +382,7 @@ export class Hub {
     p.check = String(randomInt(100000, 1000000))
     this.waiting.set(id, p)
     send(p.ws, { type: 'pending', check: p.check })
+    this.announce('申请配对', p)
     this.broadcast()
   }
   accept(p) {
@@ -282,14 +392,19 @@ export class Hub {
     this.waiting.delete(p.id)
     p.authorized = true
     this.peers.set(p.id, p)
+    p.ws.on('route', () => this.broadcast())
+    p.ws.enableBulk?.()
+    if (process.env.RELAYDESK_DIRECT !== 'off') p.ws.enableDirect?.(createPeer)
     this.db.touch(p.id)
     const d = this.db.getDevice(p.id)
     send(p.ws, {
       type: 'ready',
       kind: p.kind,
       device: { id: d.id, name: d.name, until: d.until },
-      models: p.kind === 'web' ? this.modelInfo.models : [],
+      models: this.modelInfo.models,
+      protocol: 2,
     })
+    this.announce('已连接', p)
     this.broadcast()
   }
   admit(p) {
@@ -300,6 +415,7 @@ export class Hub {
       '已有 4 台设备在运行，请先停止其中一个任务',
     )
     p.busy = true
+    p.liveTokens = 0
     p.since = this.now()
     p.stopping = false
     this.db.countTurn(p.id)
@@ -308,22 +424,27 @@ export class Hub {
   settle(p, tokens) {
     if (!p.busy) return
     p.busy = false
-    p.lease = null
     p.stopping = false
     p.idle = this.now()
-    this.db.usage(p.id, tokens)
+    this.db.usage(p.id, Math.max(tokens || 0, p.liveTokens || 0))
+    p.liveTokens = 0
     this.db.touch(p.id)
     this.broadcast()
   }
   stop(p, reason) {
+    if (p?.uploading && !p.busy) {
+      this.db.record('中断上传', p.id)
+      this.detach(p, '主机已停止上传', true)
+      return
+    }
     if (!p?.busy || p.stopping) return
     this.db.record('中断任务', p.id)
     p.stopping = this.now()
-    if (p.kind === 'native') send(p.ws, { type: 'interrupt', id: p.lease })
-    else void p.runner?.stop(reason)
+    if (p.kind === 'native') send(p.ws, { type: 'interrupt', trace: p.trace, reason })
+    void p.runner?.stop(reason)
     this.broadcast()
   }
-  detach(p, reason) {
+  detach(p, reason, retry = false) {
     if (!p.alive) return
     p.alive = false
     this.connections.delete(p)
@@ -334,10 +455,13 @@ export class Hub {
     if (this.peers.get(p.id) === p) {
       this.peers.delete(p.id)
       this.db.touch(p.id)
-      if (p.busy) this.db.record('结束连接中的任务', p.id)
+      if (p.busy) {
+        this.db.record('结束连接中的任务', p.id)
+        this.db.usage(p.id, p.liveTokens)
+      }
       if (p.runner) void p.runner.dispose()
     }
-    if (reason) send(p.ws, { type: 'denied', reason })
+    if (reason) send(p.ws, { type: 'denied', reason, retry })
     p.ws.close(1000)
     setTimeout(() => {
       if (p.ws.readyState !== WebSocket.CLOSED) p.ws.terminate()
@@ -346,24 +470,42 @@ export class Hub {
   }
   tick() {
     const now = this.now()
+    if (!this.modelInfo && now >= this.retryAfter) void this.warmup()
+    if (this.peers.size || this.waiting.size) this.idleSince = now
+    if (
+      !this.standby &&
+      this.modelInfo &&
+      !this.warming &&
+      !this.checking &&
+      !this.updating &&
+      now - this.idleSince > 90000
+    ) {
+      this.standby = true
+      this.control.close()
+      this.broadcast()
+    }
+    if (!this.standby && this.modelInfo && now - this.checkedAt >= (this.peers.size ? 16000 : 60000))
+      void this.verify()
+    if (!this.standby && this.modelInfo && this.admins.size && now - this.usageAt > 120000)
+      void this.updateUsage()
     for (const p of this.connections) {
       if (
-        now - p.last > (p.busy ? 18000 : 32000) ||
-        (!p.authorized && now - p.created > (p.check ? 180000 : 20000))
+        now - p.last > (p.busy ? 32000 : 50000) ||
+        (!p.authorized && now - p.created > (p.check ? 180000 : 35000))
       ) {
-        this.detach(p, p.check ? '等待确认超时' : '连接超时')
+        this.detach(p, !p.authorized && p.check ? '等待确认超时' : '连接超时', !!p.authorized)
         continue
       }
       if (p.authorized && !this.db.allowed(p.id)) {
         this.detach(p, '授权已到期')
         continue
       }
-      if (p.busy && now - p.since > 1800000) this.stop(p, '已达到时限')
+      if (p.busy && now - p.since > 21600000) this.stop(p, '已达到 6 小时任务时限')
       if (p.stopping && now - p.stopping > 8000) {
         this.detach(p, '任务未及时结束，已断开')
         continue
       }
-      if (p.runner && !p.busy && now - p.idle > 600000) {
+      if (p.runner && !p.busy && now - p.idle > 90000) {
         void p.runner.dispose()
         p.runner = null
       }
@@ -377,6 +519,7 @@ export class Hub {
     }
   }
   close() {
+    this.closing = true
     clearInterval(this.interval)
     this.admins.clear()
     for (const p of this.connections) this.detach(p)

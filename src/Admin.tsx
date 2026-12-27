@@ -48,8 +48,47 @@ export function Admin({ d }: { d: Desk }) {
   const a = d.admin
   const [tab, setTab] = useState<'devices' | 'logs' | 'quota'>('devices')
   const [days, setDays] = useState(30)
+  const [minutes, setMinutes] = useState(10)
   const [confirm, setConfirm] = useState('')
   const [expanded, expand] = useState(!!d.invite)
+  useEffect(() => {
+    if (d.invite) {
+      expand(true)
+      setTab('devices')
+      const timeout = window.setTimeout(
+        () => d.adminOp('refresh'),
+        Math.max(50, d.invite.expires - Date.now() + 200),
+      )
+      return () => clearTimeout(timeout)
+    }
+  }, [d.invite])
+  useEffect(() => {
+    if (a?.devices.some((x) => x.status === 'pending')) setTab('devices')
+  }, [a?.devices])
+  useEffect(() => {
+    if (!expanded || tab !== 'devices' || !d.invite || !a) return
+    const inv = d.invite
+    const expected = makeLink(a.endpoint, inv.code)
+    function confirmShown() {
+      if (document.visibilityState !== 'visible') return
+      const label = document.querySelector('.invite .full-invite')
+      const qr = document.querySelector('.invite .qr svg')
+      const code = document.querySelector('.invite .code code')
+      if (
+        label?.textContent === expected &&
+        code?.textContent === inv.code &&
+        [label, qr, code].every((el) => (el?.getBoundingClientRect().height ?? 0) > 0)
+      ) {
+        d.adminOp('inviteShown', { expires: inv.expires })
+      }
+    }
+    const frame = requestAnimationFrame(confirmShown)
+    document.addEventListener('visibilitychange', confirmShown)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('visibilitychange', confirmShown)
+    }
+  }, [expanded, tab, d.invite, a?.endpoint])
   if (!a)
     return (
       <Modal title="设备管理" close={d.close}>
@@ -61,7 +100,7 @@ export function Admin({ d }: { d: Desk }) {
   )
   const pending = a.devices.filter((x) => x.status === 'pending')
   const live = list.filter((x) => x.online).length,
-    busy = list.filter((x) => x.active).length
+    busy = list.filter((x) => x.active || x.uploading).length
   const online = ['online', 'fixed'].includes(a.network)
   const local = a.network === 'local'
   const inv = d.invite
@@ -79,15 +118,21 @@ export function Admin({ d }: { d: Desk }) {
           <strong>{dev.name}</strong>
           <span>
             {dev.kind === 'web' ? '网页' : '连接器'} · {dev.id.slice(0, 6).toUpperCase()} ·{' '}
-            {dev.active
-              ? dev.stopping
-                ? '正在停止'
-                : timeAgo(dev.since) + '开始'
-              : dev.status === 'paused'
-                ? '已暂停'
-                : dev.online
-                  ? '在线'
-                  : timeAgo(dev.seen) + '在线'}
+            {dev.uploading
+              ? '正在上传'
+              : dev.active
+                ? dev.stopping
+                  ? '正在停止'
+                  : timeAgo(dev.since) + '开始'
+                : dev.status === 'paused'
+                  ? '已暂停'
+                  : dev.online
+                    ? dev.path === 'direct'
+                      ? '设备直连'
+                      : dev.path === 'relay'
+                        ? '加密中继'
+                        : '在线'
+                    : timeAgo(dev.seen) + '在线'}
           </span>
           <small>
             {dev.turns} 次任务 · {dev.tokens.toLocaleString()} Tokens · {fmt(dev.until)} 到期
@@ -111,7 +156,7 @@ export function Admin({ d }: { d: Desk }) {
             </>
           ) : (
             <>
-              {dev.active && (
+              {(dev.active || dev.uploading) && (
                 <button
                   className="secondary stop"
                   disabled={dev.stopping}
@@ -169,7 +214,11 @@ export function Admin({ d }: { d: Desk }) {
                   ? '正在读取 Codex…'
                   : a.plan.toUpperCase() +
                     ' · ' +
-                    (online ? '仅允许本人已配对的设备' : '打开外网入口后可跨网络配对'))}
+                    (online
+                      ? a.standby
+                        ? '低占用待机，配对时自动唤醒'
+                        : '仅允许本人已配对的设备'
+                      : '打开外网入口后可跨网络配对'))}
             </p>
           </div>
           <div className="stretch" />
@@ -254,9 +303,23 @@ export function Admin({ d }: { d: Desk }) {
                       <strong>一次性授权码</strong>
                     </div>
                     <p className="hint">
-                      10 分钟内使用。新码生成后，旧码立即作废。设备申请后仍需在此确认。
+                      仅限本人使用。新码生成后，旧码立即作废。设备申请后仍需你确认。
                     </p>
                     <div className="row spaced">
+                      <label>
+                        邀请有效期{' '}
+                        <select
+                          aria-label="邀请有效期"
+                          value={minutes}
+                          onChange={(e) => setMinutes(Number(e.target.value))}
+                        >
+                          {[10, 30, 60].map((n) => (
+                            <option key={n} value={n}>
+                              {n} 分钟
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       <label>
                         配对有效期{' '}
                         <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
@@ -267,7 +330,10 @@ export function Admin({ d }: { d: Desk }) {
                           ))}
                         </select>
                       </label>
-                      <button className="primary compact" onClick={() => d.adminOp('newCode', { days })}>
+                      <button
+                        className="primary compact"
+                        onClick={() => d.adminOp('newCode', { days, minutes })}
+                      >
                         生成授权码
                       </button>
                     </div>
@@ -277,9 +343,9 @@ export function Admin({ d }: { d: Desk }) {
                     <div className="qr">
                       <QRCodeSVG
                         value={link}
-                        size={150}
+                        size={182}
                         level="M"
-                        marginSize={2}
+                        marginSize={4}
                         title="仅供本人设备配对"
                       />
                     </div>
@@ -293,6 +359,13 @@ export function Admin({ d }: { d: Desk }) {
                         <Clock3 size={14} />
                         <Timer to={inv.expires} /> · 授权 {inv.days} 天
                       </div>
+                      <output className="full-invite" aria-label="完整邀请链接" tabIndex={0}>
+                        {link}
+                      </output>
+                      <p className="hint">
+                        需要本机终端或 Git
+                        时，请将完整链接粘贴到那台电脑的「本机连接器」。每个邀请只能申请一次。
+                      </p>
                       <div className="row wrap">
                         <CopyButton text={link} label="复制邀请链接" />
                         <button className="text-button" onClick={() => d.adminOp('cancelCode')}>
@@ -356,7 +429,7 @@ export function Admin({ d }: { d: Desk }) {
             )}
             <p className="hint">
               显示当前账号的订阅窗口，包含官方客户端等其他来源。设备列表中的 Tokens
-              是任务回报的累计值。中途中断、掉线或模型未返回用量会造成漏计，不能换算为订阅余额。
+              由主机根据官方模型事件累计，包含正在运行的任务。未回报的消耗可能漏计，不能换算为订阅余额。
             </p>
           </div>
         ) : (

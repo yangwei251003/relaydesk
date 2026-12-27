@@ -1,8 +1,8 @@
 import type { Project, TreeEntry, Proposal, DataFile, Extension } from './types'
 import { download } from './data'
 import { zipSync } from 'fflate'
-export const ignored =
-  /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|\.ssh|\.aws|\.gnupg|\.codex|.*\.(?:pem|pfx|p12|key)|auth\.json|id_(?:rsa|dsa|ed25519)|credentials(?:\.json)?|node_modules|\.venv|__pycache__|\.next|desktop\.ini|thumbs\.db)$/i
+import { sensitive as ignored, invalidName } from '../shared/paths.mjs'
+export { ignored }
 export const canPick = typeof (window as any).showDirectoryPicker === 'function'
 export function parts(path: string, root = false) {
   if (path === '' && root) return []
@@ -11,15 +11,7 @@ export function parts(path: string, root = false) {
   if (
     fields.length > 24 ||
     fields.some(
-      (x) =>
-        !x ||
-        x === '.' ||
-        x === '..' ||
-        x.length > 200 ||
-        /[\\:\x00-\x1f*?"<>|]/.test(x) ||
-        /[ .]$/.test(x) ||
-        /^(?:aux|prn|con|nul|com\d|lpt\d)(\.|$)/i.test(x) ||
-        ignored.test(x),
+      (x) => !x || x === '.' || x === '..' || x.length > 200 || invalidName.test(x) || ignored.test(x),
     )
   )
     throw Error('请使用项目内的相对路径。系统目录和敏感文件已过滤')
@@ -264,6 +256,12 @@ function toBase64(file: Blob): Promise<string> {
 }
 export async function attach(f: File): Promise<DataFile> {
   if (ignored.test(f.name)) throw Error('已过滤敏感文件 ' + f.name)
+  if (f.name.length > 180 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(f.name))
+    throw Error('请缩短或更换附件名称')
+  if (/\.(?:docx|pptx|xlsx)$/i.test(f.name)) {
+    const { officeText } = await import('./office')
+    return { name: f.name, kind: 'text', data: await officeText(f), size: f.size }
+  }
   if (/^image\/(jpeg|png|webp)$/.test(f.type)) {
     if (f.size > 20 * 1024 * 1024) throw Error('请选择 20 MB 以内的图片')
     let blob: Blob = f
@@ -311,7 +309,7 @@ export async function attach(f: File): Promise<DataFile> {
   try {
     data = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer())
   } catch {
-    throw Error('请上传 UTF-8 文本、代码、PDF 或图片')
+    throw Error('请上传 UTF-8 文本、代码、PDF、Office 文档或图片')
   }
   if (data.includes('\x00')) throw Error('不支持二进制文件')
   return { name: f.name, kind: 'text', data, size: f.size }

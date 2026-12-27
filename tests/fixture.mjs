@@ -2,8 +2,8 @@ import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:net'
 
 // Use the OS allocator, which knows about Windows virtual network exclusions.
-export async function loopbackPorts() {
-  const sockets = [createServer(), createServer()]
+export async function loopbackPorts(count = 2) {
+  const sockets = Array.from({ length: count }, () => createServer())
   try {
     await Promise.all(
       sockets.map((s) => {

@@ -53,18 +53,25 @@ export function Patch({ diff }: { diff: string }) {
     </pre>
   )
 }
-function Bubble({ item }: { item: Message }) {
+function Bubble({ item, open }: { item: Message; open: (id: string) => void }) {
   if (item.role === 'user')
     return (
       <div className="user-block">
         {!!item.files?.length && (
           <div className="attachments">
-            {item.files.map((f, i) => (
-              <span className="tag" key={i}>
-                <FileIcon name={f.name} />
-                {f.name}
-              </span>
-            ))}
+            {item.files.map((f, i) =>
+              f.id ? (
+                <button type="button" key={i} title="查看本地附件" onClick={() => open(f.id!)}>
+                  <FileIcon name={f.name} />
+                  <span>{f.name}</span>
+                </button>
+              ) : (
+                <span className="tag" key={i}>
+                  <FileIcon name={f.name} />
+                  {f.name}
+                </span>
+              ),
+            )}
           </div>
         )}
         <div className="user-msg">{item.text}</div>
@@ -208,7 +215,7 @@ export function Conversation({ d }: { d: Desk }) {
     >
       <div className="thread">
         {d.chat?.messages.map((m, i) => (
-          <Bubble key={i} item={m} />
+          <Bubble key={i} item={m} open={d.viewAttachment} />
         ))}
         {d.busy && (
           <div className="activity thinking" aria-live="polite">

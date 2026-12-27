@@ -25,6 +25,7 @@ export const entry: Entry = {
   code: params.get('code') || '',
 }
 export const invited = !!(initial || entry.code || (direct && params.has('pair')))
+export const openAdmin = localMode && !!boot && params.get('admin') === '1'
 if (here.hash) history.replaceState(null, '', here.pathname + here.search)
 export const hasSaved = !!known.url
 export function cleanLink(link: string) {
@@ -42,7 +43,14 @@ export function cleanLink(link: string) {
     code: parsed.code,
   }
 }
-type SocketLike = { close: () => void; send: (m: string) => void; readyState: number }
+type SocketLike = {
+  close: () => void
+  send: (m: string) => void
+  readyState: number
+  enableBulk?: () => void
+  cancelUpload?: () => boolean
+  enableDirect?: () => void
+}
 export class Channel {
   socket?: SocketLike
   current?: Entry
@@ -50,11 +58,15 @@ export class Channel {
   retryTimer = 0
   userClosed = false
   denied = false
+  approved = false
+  awaiting = false
+  retryable = false
   send(m: Wire) {
     if (!this.socket || this.socket.readyState !== 1) {
       this.on({ type: 'error', at: m.type, reason: '当前连接已中断，请重新连接' })
       return false
     }
+    if (!localMode && m.type === 'stop' && this.socket.cancelUpload?.()) return true
     this.socket.send(JSON.stringify(m))
     return true
   }
@@ -62,8 +74,28 @@ export class Channel {
     if (this.socket !== source) return
     try {
       const m = JSON.parse(raw)
+      if (!localMode) {
+        if (
+          ![
+            'challenge',
+            'ready',
+            'pending',
+            'denied',
+            'error',
+            'started',
+            'activity',
+            'message',
+            'delta',
+            'plan',
+            'request',
+            'done',
+          ].includes(m.type)
+        )
+          return
+        if (m.type === 'request' && !['file', 'input'].includes(m.kind)) return
+      }
       if (m.type === 'local' && localMode) {
-        this.send({ type: 'localAuth', secret: boot })
+        this.send({ type: 'localAuth', secret: boot, adminUI: openAdmin })
         return
       }
       if (m.type === 'challenge' && !localMode) {
@@ -79,10 +111,24 @@ export class Channel {
         return
       }
       if (m.type === 'ready' && this.current) {
+        this.approved = true
+        this.awaiting = false
         this.current.code = ''
-        if (!localMode) localSet('contact', { name: this.current.name, url: this.current.url })
+        if (!localMode) {
+          localSet('contact', { name: this.current.name, url: this.current.url })
+          source.enableBulk?.()
+          source.enableDirect?.()
+        }
       }
-      if (m.type === 'denied') this.denied = true
+      if (m.type === 'pending') this.awaiting = true
+      if (m.type === 'denied') {
+        if (!localMode && m.retry && this.approved) {
+          this.retryable = true
+          return
+        }
+        this.denied = true
+        this.approved = false
+      }
       this.on(m)
     } catch (e) {
       this.on({ type: 'error', at: 'connect', reason: e instanceof Error ? e.message : '连接数据异常' })
@@ -92,10 +138,21 @@ export class Channel {
     this.close()
     this.userClosed = false
     this.denied = false
+    this.awaiting = false
+    this.retryable = false
     if (args) this.current = { ...args }
+    if (!attempt) this.approved = !!(args && !args.code && known.url === args.url)
     let authenticated = false
     const lost = () => {
       if (this.socket !== wire || this.userClosed || this.denied) return
+      if (!localMode && this.current && this.approved && !this.awaiting) {
+        const data = { ...this.current, code: '' }
+        const step = authenticated && !this.retryable ? 1 : attempt + 1
+        const ms = Math.round(Math.min(20000, 1200 * 2 ** Math.min(5, step - 1)) + Math.random() * 700)
+        this.on({ type: 'retrying', ms, reason: '主机暂时离线，当前任务已停止' })
+        this.retryTimer = window.setTimeout(() => this.connect(data, step), ms)
+        return
+      }
       if (!localMode && args && attempt < 2 && !authenticated && parseLink(args.url).relay) {
         this.retryTimer = window.setTimeout(() => this.connect(args, attempt + 1), 1200 * (attempt + 1))
         return
@@ -110,10 +167,16 @@ export class Channel {
     let wire: SocketLike
     try {
       const relay = !localMode && args?.url ? parseLink(args.url).relay : null
-      this.on({ type: 'connecting' })
+      if (!attempt || !this.approved) this.on({ type: 'connecting' })
       if (relay) {
         const w = connectRelay(relay)
         wire = this.socket = w
+        w.on('route', (path: string) => {
+          if (this.socket === wire) this.on({ type: 'route', path })
+        })
+        w.on('outgoing', (remaining: number) => {
+          if (this.socket === wire) this.on({ type: 'sending', remaining })
+        })
         w.on('message', (s: string) => {
           authenticated = true
           void this.process(s, wire)
@@ -141,7 +204,8 @@ export class Channel {
     } else this.connect(data)
   }
   disconnect() {
-    this.send({ type: 'disconnect' })
+    if (this.socket?.readyState === 1) this.send({ type: 'disconnect' })
+    this.approved = false
     if (!localMode) {
       this.close()
       try {

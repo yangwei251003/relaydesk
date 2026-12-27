@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
-import { unzipSync } from 'fflate'
+import { unzipSync, zipSync, strToU8 } from 'fflate'
 import assert from 'node:assert/strict'
 import { FakeRpc, loopbackPorts } from './fixture.mjs'
 import { startHost } from '../server/host.mjs'
@@ -162,10 +162,32 @@ try {
   const pdf = await doc.pdf()
   const image = await doc.screenshot({ type: 'png' })
   await doc.close()
+  const office = (name, files) => ({
+    name,
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(
+      zipSync(Object.fromEntries(Object.entries(files).map(([key, text]) => [key, strToU8(text)]))),
+    ),
+  })
+  const word = office('brief.docx', {
+    'word/document.xml':
+      '<w:document xmlns:w="urn:word"><w:p><w:r><w:t>本地草稿</w:t></w:r></w:p></w:document>',
+    'word/embeddings/data.txt': 'DO-NOT-SEND',
+  })
   await p.locator('.composer input[type=file]').setInputFiles([
     { name: 'input.pdf', mimeType: 'application/pdf', buffer: pdf },
     { name: 'view.png', mimeType: 'image/png', buffer: image },
     { name: 'code.js', mimeType: 'text/javascript', buffer: Buffer.from('console.log(42)') },
+    word,
+    office('data.xlsx', {
+      'xl/sharedStrings.xml': '<sst><si><t>排产表</t></si></sst>',
+      'xl/worksheets/sheet1.xml':
+        '<sheetData><row><c t="s" r="A1"><v>0</v></c><c r="B1"><v>1357</v></c></row></sheetData>',
+    }),
+    office('demo.pptx', {
+      'ppt/slides/slide2.xml':
+        '<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:p><a:r><a:t>第二张幻灯片</a:t></a:r></a:p></p:sld>',
+    }),
   ])
   await p.locator('.attachments').getByText('input.pdf').waitFor()
   const start = async (prompt) => {
@@ -180,8 +202,11 @@ try {
   assert(input.some((x) => x.type === 'image' && x.url.startsWith('data:image/png;base64,')))
   assert(input.some((x) => x.type === 'text' && x.text.includes('local pdf test')))
   assert(input.some((x) => x.type === 'text' && x.text.includes('console.log(42)')))
+  for (const part of ['本地草稿', 'A1 排产表', 'B1 1357', '第二张幻灯片'])
+    assert(input.some((x) => x.type === 'text' && x.text.includes(part)))
+  assert(!JSON.stringify(input).includes('DO-NOT-SEND'))
   assert(!JSON.stringify(host.hub.snapshot()).includes('input.pdf'))
-  console.log('PASS local PDF text extraction, PNG and source attachment transport')
+  console.log('PASS local PDF / DOCX / XLSX / PPTX extraction, PNG and source attachment transport')
   if (!(await a.locator('.code').count()) && !(await a.locator('.digits').count()))
     await shot(a, 'control')
   service.propose(21, '.env', 'forbidden')
@@ -233,6 +258,16 @@ try {
     await p.getByText(title, { exact: true }).waitFor()
   }
   console.log('PASS 4 immediate reloads after renaming an inactive chat')
+  await p.getByText('浏览器验证 4', { exact: true }).click()
+  await p.locator('button[title="查看本地附件"]').filter({ hasText: 'brief.docx' }).click()
+  assert.equal(await p.getByRole('dialog').locator('.text-preview').textContent(), '本地草稿')
+  const original = p.waitForEvent('download')
+  await click(p, '下载原件')
+  assert.deepEqual(readFileSync(await (await original).path()), word.buffer)
+  await click(p, '再次添加')
+  await p.locator('.composer .attachments').getByText('brief.docx').waitFor()
+  await p.locator('button[title="移除 brief.docx"]').click()
+  console.log('PASS original file retained, recovered byte-for-byte and re-attached after reload')
   await click(a, '暂停')
   await p
     .getByText(/设备已暂停/)

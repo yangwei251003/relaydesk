@@ -9,6 +9,7 @@ import {
   readFileSync,
 } from 'node:fs'
 import { validateFolder, blocked, localEnvironment } from './codex.mjs'
+import { invalidName } from '../shared/paths.mjs'
 import { guard, DeskError } from './security.mjs'
 
 const projectTools = [
@@ -60,6 +61,7 @@ export function createEntry(root, item) {
           s !== '.' &&
           s !== '..' &&
           !blocked.test(s) &&
+          !invalidName.test(s) &&
           !/[\\:\x00-\x1f*?"<>|]|[ .]$/.test(s) &&
           !/^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(s),
       ),

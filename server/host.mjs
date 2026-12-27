@@ -16,18 +16,24 @@ export async function startHost(options) {
   const token = secret()
   const localOrigin = 'http://127.0.0.1:' + port
   const launchId = secret(18)
-  const url = localOrigin + '/#local=' + token + '&instance=' + launchId
+  const url =
+    localOrigin +
+    '/#local=' +
+    token +
+    (owner && options.admin ? '&admin=1' : '') +
+    '&instance=' +
+    launchId
   const startFile = join(dir, 'open.html')
   const cwd = join(dir, 'empty')
   const logDir = join(dir, 'codex-logs')
   for (const f of [dir, cwd, logDir]) mkdirSync(f, { recursive: true, mode: 0o700 })
   if (process.platform !== 'win32') chmodSync(dir, 0o700)
-  const exe = options.exe || (!options.newRpc && codexPath())
+  const exe = owner && (options.exe || (!options.newRpc && codexPath()))
   const newRpc = options.newRpc || (() => new CodexProcess({ exe, cwd, logDir }))
   const custom = options.custom || ''
   if (custom) guard(/^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(custom), '固定入口应为 HTTPS 域名')
   const db = owner ? new Registry(join(dir, 'devices.sqlite')) : null
-  const hub = owner ? new Hub({ db, newRpc, control: newRpc() }) : null
+  const hub = owner ? new Hub({ db, newRpc, control: newRpc(), notify: options.notify }) : null
   const cfg = owner && !custom && options.useCloud !== false ? relayConfig(dir) : null
   const tunnel = hub
     ? cfg
@@ -55,6 +61,7 @@ export async function startHost(options) {
     port,
     gatewayPort,
     newRpc,
+    pluginFile: owner ? null : join(dir, 'plugins.json'),
     secret: token,
     hub,
     tunnel,

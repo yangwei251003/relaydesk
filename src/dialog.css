@@ -638,6 +638,41 @@ select {
 .invite-copy strong {
   font-size: 13.5px;
 }
+.full-invite {
+  display: block;
+  padding: 9px 10px;
+  font: 11.5px/1.45 var(--mono);
+  user-select: all;
+  word-break: break-all;
+  white-space: pre-wrap;
+  border-radius: 9px;
+  background: var(--paper);
+  border: 1px solid var(--stroke);
+  color: var(--ink);
+}
+.connector-choice,
+.transfer {
+  background: var(--pane);
+  border: 1px solid var(--stroke);
+  padding: 12px;
+  border-radius: 12px;
+  margin-top: 12px;
+}
+.transfer {
+  margin-bottom: 12px;
+}
+.connector-choice small {
+  font-size: 12px;
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.issue .spaced {
+  flex-wrap: wrap;
+}
+.issue label {
+  white-space: nowrap;
+}
 .invite-copy > .row,
 .invite-copy summary {
   font-size: 12px;

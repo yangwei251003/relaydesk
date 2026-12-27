@@ -24,6 +24,9 @@ export type Device = {
   tokens: number
   turns: number
   check: string
+  path?: string
+  liveTokens?: number
+  uploading?: boolean
 }
 export type AdminInfo = {
   devices: Device[]
@@ -34,6 +37,7 @@ export type AdminInfo = {
   problem: string
   endpoint: string
   network: string
+  standby?: boolean
 }
 export type Extension = {
   id: string
@@ -44,7 +48,14 @@ export type Extension = {
   instruction?: string
   local?: boolean
 }
-export type DataFile = { name: string; kind: 'image' | 'text'; data: string; size: number }
+export type DataFile = {
+  name: string
+  kind: 'image' | 'text'
+  data: string
+  size: number
+  source?: File
+  id?: string
+}
 export type GitStatus = {
   repo: boolean
   branch: string
@@ -57,6 +68,8 @@ export type Project = {
   name: string
   kind: 'disk' | 'private' | 'native'
   path?: string
+  memory?: string
+  recall?: boolean
   folder?: FileSystemDirectoryHandle
 }
 export type Change = { path: string; diff: string }
@@ -64,7 +77,7 @@ export type Message = {
   role: 'user' | 'assistant' | 'activity' | 'event'
   text: string
   item?: string
-  files?: { name: string; kind: string }[]
+  files?: { name: string; kind: string; id?: string }[]
   changes?: Change[]
   command?: string
   output?: string
@@ -121,12 +134,15 @@ export type Dialog =
   | 'preview'
   | 'rename'
   | 'download'
+  | 'memory'
+  | 'attachment'
 export type Wire = Record<string, any>
 export type Preferences = {
   theme: 'light' | 'dark' | 'system'
   model: string
   effort: string
   save: boolean
+  attachments: boolean
   collapsed: boolean
   mode: Mode
 }

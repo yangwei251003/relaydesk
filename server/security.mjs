@@ -109,10 +109,11 @@ export class Registry {
       .run(this.now(), action, device)
     this.db.exec('DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit)-300')
   }
-  issue(days = 30) {
+  issue(days = 30, minutes = 10) {
     guard([1, 7, 30, 90].includes(days))
+    guard([10, 30, 60].includes(minutes))
     const code = randomCode(),
-      expires = this.now() + 600000
+      expires = this.now() + minutes * 60000
     this.db.exec('DELETE FROM codes')
     this.db.prepare('INSERT INTO codes VALUES(?,?,?)').run(sha(normalizeCode(code)), expires, days)
     this.record('生成授权码')
@@ -121,6 +122,12 @@ export class Registry {
   cancelCode() {
     this.db.exec('DELETE FROM codes')
     this.record('作废授权码')
+  }
+  checkCode(code) {
+    const row = this.db
+      .prepare('SELECT 1 FROM codes WHERE hash=? AND expires>?')
+      .get(sha(normalizeCode(code)), this.now())
+    guard(row, '授权码无效或已过期')
   }
   request(id, name, kind, code) {
     name = cleanName(name)
@@ -136,7 +143,7 @@ export class Registry {
       guard(row, '授权码无效或已过期')
       this.db
         .prepare(
-          "INSERT OR REPLACE INTO devices(id,name,kind,status,created,seen,until) VALUES(?,?,?,'pending',?,?,?)",
+          "INSERT INTO devices(id,name,kind,status,created,seen,until) VALUES(?,?,?,'pending',?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,status='pending',created=excluded.created,seen=excluded.seen,until=excluded.until",
         )
         .run(id, name, kind, t, t, t + row.days * 86400000)
       this.record('申请配对', id)

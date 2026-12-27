@@ -120,12 +120,31 @@ export function App() {
           ) : !d.connected ? (
             <button className="primary compact" onClick={() => d.modal('connect')}>
               {d.status === 'connecting' ? spin : <Link2 size={15} />}
-              {d.status === 'pending' ? '等待确认' : d.status === 'connecting' ? '连接中' : '连接主机'}
+              {d.status === 'pending'
+                ? '等待确认'
+                : d.retrying
+                  ? '正在重连'
+                  : d.status === 'connecting'
+                    ? '连接中'
+                    : '连接主机'}
             </button>
           ) : (
             <button className="top-link" title="连接信息" onClick={() => d.modal('device')}>
               <span className="dot on" />
-              <span>{d.device?.name || '已连接'}</span>
+              <span>
+                {d.device?.name || '已连接'}
+                {d.route === 'direct' ? ' · 直连' : d.route === 'relay' ? ' · 中继' : ''}
+              </span>
+            </button>
+          )}
+          {d.project && (
+            <button
+              className="icon"
+              title="项目记忆"
+              aria-label="项目记忆"
+              onClick={() => d.modal('memory')}
+            >
+              <BookOpen size={17} />
             </button>
           )}
           <i className="divider" />
@@ -198,7 +217,8 @@ export function App() {
           ) : (
             <div className="footnote">
               {d.native
-                ? '当前电脑的 Codex · ' + (d.mode === 'agent' ? '项目写入' : '只读模式')
+                ? (d.role === 'owner' ? '主机 Codex · ' : '本机执行 · ') +
+                  (d.mode === 'agent' ? '项目写入' : '只读模式')
                 : '当前设备保存对话 · 文件修改需要确认'}
             </div>
           )}
@@ -207,7 +227,7 @@ export function App() {
           <footer className="statusbar">
             <button onClick={() => d.modal('device')}>
               <Monitor size={14} />
-              {d.native ? '本机 Codex' : '浏览器工作区'}
+              {d.role === 'owner' ? '主机 Codex' : d.native ? '本机连接器' : '浏览器工作区'}
               <ChevronDown size={12} />
             </button>
             <span className="side-rule"></span>
@@ -493,7 +513,7 @@ function Composer({ d }: { d: Desk }) {
       file.current.click()
     }
   }
-  const buttonReady = !!d.draft.trim() || d.files.length > 0
+  const buttonReady = !d.preparing && (!!d.draft.trim() || d.files.length > 0)
   return (
     <div className="composer">
       <input
@@ -506,6 +526,11 @@ function Composer({ d }: { d: Desk }) {
           e.target.value = ''
         }}
       />
+      {d.preparing && (
+        <div className="activity" role="status">
+          {spin} 正在本机处理附件…
+        </div>
+      )}
       {(!!d.picked.length || !!d.files.length) && (
         <div className="attachments">
           {d.files.map((f, i) => (

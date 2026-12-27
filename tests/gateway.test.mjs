@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join, parse, resolve } from 'node:path'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  readdirSync,
+  rmSync,
+  mkdirSync,
+} from 'node:fs'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
@@ -43,11 +51,12 @@ async function rig(t) {
   mkdirSync(dist)
   writeFileSync(join(dist, 'index.html'), 'public client')
   writeFileSync(join(dir, 'private.txt'), 'private launch code')
-  const [port, gatewayPort] = await loopbackPorts()
+  const [port, gatewayPort, clientPort] = await loopbackPorts(3)
   const procs = []
   const host = await startHost({
     port,
     gatewayPort,
+    clientPort,
     dir,
     dist,
     owner: true,
@@ -70,9 +79,9 @@ async function rig(t) {
     c.key = key || generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
     return c
   }
-  const login = async (c, code, kind = 'web', identity = 'one-person') => {
+  const login = async (c, code, kind = 'web') => {
     const nonce = (await c.wait('challenge')).nonce
-    c.send({ ...deviceAuth(c.key, nonce, identity, { name: 'QA device', code }), kind })
+    c.send({ ...deviceAuth(c.key, nonce, { name: 'QA device', code }), kind })
   }
   const pair = async (kind = 'web') => {
     const c = device()
@@ -94,8 +103,108 @@ async function rig(t) {
   await own.wait('local')
   own.send({ type: 'localAuth', secret })
   await own.wait('localReady')
-  return { host, procs, own, origin, remote, device, pair, login }
+  return { host, procs, own, origin, remote, device, pair, login, dir, dist, clientPort, gatewayPort }
 }
+test('a signed-in host serves a paired companion without a target Codex, credentials or a shared folder', async (t) => {
+  const { host, own, remote, dir, dist, clientPort, gatewayPort } = await rig(t)
+  const state = join(dir, 'state'),
+    folder = join(dir, 'target-work')
+  const marker = 'test-only-' + randomUUID()
+  let attempts = 0,
+    client,
+    device
+  try {
+    client = await startHost({
+      port: clientPort,
+      gatewayPort,
+      dir: state,
+      dist,
+      owner: false,
+      newRpc: () => {
+        attempts++
+        throw Error('No Codex installed here')
+      },
+    })
+    const uri = new URL(client.url)
+    device = new Client(uri.origin + '/local', uri.origin)
+    await device.wait('local')
+    device.send({ type: 'localAuth', secret: new URLSearchParams(uri.hash.slice(1)).get('local') })
+    assert.equal((await device.wait('localReady')).role, 'client')
+    device.send({ type: 'admin', action: 'newCode' })
+    assert.match((await device.wait('error')).reason, /仅限/)
+    own.send({ type: 'admin', action: 'newCode', days: 1, minutes: 30 })
+    const { code } = await own.wait('invitation')
+    device.send({ type: 'connect', name: 'Test machine', url: remote, code })
+    const { check } = await device.wait('pending')
+    const { id } = host.hub.snapshot().devices.find((d) => d.check === check)
+    assert.equal((await own.wait('notice')).action, '申请配对')
+    own.send({ type: 'admin', action: 'approve', id, check })
+    await device.wait('ready')
+    assert.equal((await own.wait('notice')).action, '已连接')
+    assert(!readFileSync(join(state, 'connection.json'), 'utf8').includes(code))
+    device.send({ type: 'folder', path: dir, newName: '../escape' })
+    await device.wait('error')
+    device.send({ type: 'folder', path: dir, newName: 'target-work' })
+    const scope = (await device.wait('folder')).path
+    await device.wait('extensions', 15000)
+    assert(existsSync(folder))
+    device.send({ type: 'selfTest', scope })
+    assert.match((await device.wait('selfTest', 13000)).info, /Node.js/)
+    assert.deepEqual(readdirSync(folder), [])
+    assert.equal(host.hub.snapshot().devices[0].turns, 0)
+    writeFileSync(join(folder, 'check.mjs'), 'console.log(' + JSON.stringify(marker) + ')')
+    device.send({ type: 'start', task: { chat: 'test1', prompt: 'Verify', scope, mode: 'agent' } })
+    await device.wait('started')
+    const worker = host.hub.peers.get(id).runner.rpc
+    assert(!JSON.stringify(worker.calls).includes('target-work'))
+    const call = (id, tool, args) =>
+      worker.emit('event', {
+        method: 'item/tool/call',
+        id,
+        params: { threadId: 'test', turnId: 'run', tool, arguments: args },
+      })
+    call(7, 'run_command', { program: 'node', args: ['check.mjs'] })
+    const cmd = await device.wait('request')
+    assert.equal(cmd.kind, 'approval')
+    device.send({ type: 'answer', id: cmd.id, ok: true })
+    const result = await device.wait('command', 8000)
+    assert.equal(result.output.trim(), marker)
+    call(8, 'write_file', { path: 'result.txt', content: marker })
+    const edit = await device.wait('request')
+    assert.equal(edit.kind, 'localFile')
+    assert(!existsSync(join(folder, 'result.txt')))
+    device.send({ type: 'answer', id: edit.id, ok: true })
+    await device.wait('localChange')
+    assert.equal(readFileSync(join(folder, 'result.txt'), 'utf8'), marker)
+    assert(!existsSync(join(dir, 'empty/result.txt')))
+    assert(!JSON.stringify(host.hub.snapshot()).includes(marker))
+    call(9, 'write_file', { path: 'blocked.txt', content: 'never' })
+    const last = await device.wait('request')
+    own.send({ type: 'admin', action: 'stop', id })
+    await device.wait('done')
+    device.send({ type: 'answer', id: last.id, ok: true })
+    await device.wait('error')
+    assert(!existsSync(join(folder, 'blocked.txt')))
+    own.send({ type: 'admin', action: 'revoke', id })
+    assert.match((await device.wait('denied')).reason, /撤销/)
+    assert.equal(attempts, 0)
+  } finally {
+    device?.s.terminate()
+    await client?.stop()
+  }
+})
+test('stopping a partial upload discards the connection before any model call', async (t) => {
+  const { host, pair, own, procs } = await rig(t)
+  const { c, id } = await pair()
+  const p = host.hub.peers.get(id)
+  p.ws.emit('progress', 24576)
+  assert(host.hub.snapshot().devices[0].uploading)
+  own.send({ type: 'admin', action: 'stop', id })
+  assert.equal((await c.wait('denied')).retry, true)
+  assert(!host.hub.peers.has(id))
+  assert(procs.every((w) => !w.calls.some((c) => c.method === 'turn/start')))
+  assert(host.hub.db.allowed(id))
+})
 test('public server cannot serve launch files, source, admin endpoints or a cross-origin WebSocket', async (t) => {
   const { origin, remote } = await rig(t)
   const html = await fetch(remote)
@@ -226,24 +335,56 @@ test('pausing terminates a task, resume permits reconnection, revoke rejects the
   await (await reconnect()).wait('denied')
   assert.equal(host.hub.peers.size, 0)
 })
-test('native links require a matching profile and carry only control messages', async (t) => {
-  const { host, own, login, device, pair } = await rig(t)
-  const other = device()
-  await login(other, host.hub.db.issue().code, 'native', 'wrong-profile')
-  assert.match((await other.wait('denied')).reason, /相同/)
+test('only a v2 native connector gets isolated project tools and host-measured usage', async (t) => {
+  const { host, own, device, pair } = await rig(t)
+  const legacy = device()
+  const nonce = (await legacy.wait('challenge')).nonce
+  legacy.send({
+    ...deviceAuth(legacy.key, nonce, { name: 'old', code: host.hub.db.issue().code }),
+    protocol: 1,
+  })
+  assert.match((await legacy.wait('denied')).reason, /新版/)
   const { c, id } = await pair('native')
-  c.send({ type: 'start', task: { prompt: 'not admitted' } })
-  await c.wait('error')
   c.send({ type: 'lease' })
-  const lease = await c.wait('lease')
-  assert.equal(host.hub.peers.get(id).runner, undefined)
+  await c.wait('error')
+  const trace = 't'.repeat(24)
+  c.send({ type: 'start', trace, task: { prompt: 'work', mode: 'agent', project: true, chat: 'abc' } })
+  assert.equal((await c.wait('started')).trace, trace)
+  const rpc = host.hub.peers.get(id).runner.rpc
+  const cfg = rpc.calls.find((m) => m.method === 'thread/start').params
+  assert.equal(cfg.isolatedDynamicTools, true)
+  assert.deepEqual(cfg.environments, [])
+  assert.equal(cfg.cwd, undefined)
+  assert(cfg.dynamicTools.some((t) => t.name === 'run_command'))
+  rpc.emit('event', {
+    method: 'thread/tokenUsage/updated',
+    params: { threadId: 'test', tokenUsage: { total: { totalTokens: 123 } } },
+  })
+  assert.equal(host.hub.snapshot().devices.find((d) => d.id === id).tokens, 123)
+  c.send({ type: 'settle', tokens: 999 })
+  await c.wait('error')
   own.send({ type: 'admin', action: 'stop', id })
-  assert.deepEqual(await c.wait('interrupt'), { type: 'interrupt', id: lease.id })
-  c.send({ type: 'settle', id: lease.id, tokens: 25 })
-  await new Promise((r) => setTimeout(r, 50))
-  assert.equal(host.hub.db.getDevice(id).tokens, 25)
+  assert.equal((await c.wait('interrupt')).trace, trace)
+  assert.equal((await c.wait('done')).status, 'interrupted')
+  assert.equal(host.hub.db.getDevice(id).tokens, 123)
 })
-test('lease is stopped and late tool calls rejected on disconnect', async (t) => {
+test('host logout immediately invalidates live turns and admissions', async (t) => {
+  const { host, pair } = await rig(t)
+  const { c, id } = await pair('native')
+  c.send({
+    type: 'start',
+    trace: 'x'.repeat(24),
+    task: { prompt: 'task', chat: 'b', project: true, mode: 'agent' },
+  })
+  await c.wait('started')
+  const runner = host.hub.peers.get(id).runner
+  host.hub.control.emit('event', { method: 'account/updated', params: { authMode: null } })
+  assert.equal((await c.wait('denied')).retry, true)
+  assert(!host.hub.modelInfo)
+  assert(!host.hub.peers.size)
+  assert.equal(runner.run, null)
+})
+test('active model task is stopped and late tool calls rejected on disconnect', async (t) => {
   const { host, pair } = await rig(t)
   const { c, id } = await pair()
   c.send({ type: 'start', task: { prompt: 'test', chat: 'B', mode: 'agent' } })
@@ -255,62 +396,90 @@ test('lease is stopped and late tool calls rejected on disconnect', async (t) =>
   assert.equal(runner.run, null)
   assert.throws(() => runner.answer({ id: 'old', ok: true, text: 'late' }))
 })
-test('encrypted relay reassembles private frames over an untrusted in-memory broadcast service', async (t) => {
-  const sockets = new Set(),
-    payloads = []
-  class Broker {
-    readyState = 1
-    constructor() {
-      sockets.add(this)
-      queueMicrotask(() => this.onopen())
-    }
-    send(s) {
-      const m = JSON.parse(s)
-      if (m.event === 'phx_join')
-        queueMicrotask(() =>
-          this.onmessage({
-            data: JSON.stringify({ event: 'phx_reply', ref: '1', payload: { status: 'ok' } }),
-          }),
-        )
-      if (m.event === 'broadcast') {
-        payloads.push(s)
-        for (const b of sockets) if (b !== this) queueMicrotask(() => b.onmessage({ data: s }))
+for (const bulk of [false, true])
+  test(
+    'encrypted relay reassembles private frames over an untrusted in-memory broadcast service, bulk=' +
+      bulk,
+    async (t) => {
+      const sockets = new Set(),
+        payloads = []
+      class Broker {
+        readyState = 1
+        n = 0
+        constructor() {
+          sockets.add(this)
+          queueMicrotask(() => this.onopen())
+        }
+        send(s) {
+          const m = JSON.parse(s)
+          if (m.event === 'phx_join')
+            queueMicrotask(() =>
+              this.onmessage({
+                data: JSON.stringify({ event: 'phx_reply', ref: '1', payload: { status: 'ok' } }),
+              }),
+            )
+          if (m.event === 'broadcast') {
+            payloads.push(s)
+            // Mix delay, duplicates and one lost frame. Only a single, complete
+            // application message should reach the recipient.
+            const i = ++this.n
+            if (m.payload.payload.from === 'c' && i === 3) return
+            for (const b of sockets)
+              if (b !== this) {
+                const once = () => b.onmessage({ data: s })
+                setTimeout(once, i === 4 ? 140 : 0)
+                if (i === 5) setTimeout(once, 8)
+              }
+          }
+        }
+        close() {
+          sockets.delete(this)
+        }
       }
-    }
-    close() {
-      sockets.delete(this)
-    }
-  }
-  const keys = nacl.box.keyPair()
-  const address = 'a'.repeat(20) + '.sb_publishable_' + 'b'.repeat(35) + '.' + b64(keys.publicKey)
-  const server = serveRelay(
-    address,
-    keys.secretKey,
-    Broker,
-    (p) => {
-      p.on('message', (msg) => p.send('response:' + msg))
-      p.send('welcome')
+      const keys = nacl.box.keyPair()
+      const address = 'a'.repeat(20) + '.sb_publishable_' + 'b'.repeat(35) + '.' + b64(keys.publicKey)
+      const server = serveRelay(
+        address,
+        keys.secretKey,
+        Broker,
+        (p) => {
+          if (bulk) p.enableBulk()
+          p.on('message', (msg) => p.send('response:' + msg))
+          p.send('welcome')
+        },
+        () => {},
+      )
+      const c = connectRelay(address, Broker)
+      t.after(() => {
+        c.close()
+        server.close()
+      })
+      const secret = 'private-test-' + randomUUID()
+      const data = secret + b64(nacl.randomBytes(bulk ? 524288 : 180000))
+      await new Promise((res, rej) => {
+        const timer = setTimeout(() => rej(Error('no encrypted echo')), 32000)
+        c.on('message', (msg) => {
+          if (msg === 'welcome') {
+            assert.equal(sockets.size, 2)
+            if (bulk) c.enableBulk()
+            c.send(data)
+          } else {
+            assert.equal(msg, 'response:' + data)
+            clearTimeout(timer)
+            res()
+          }
+        })
+      })
+      assert(!payloads.some((p) => p.includes(secret)))
+      assert(payloads.length > 6)
+      assert.equal(sockets.size, bulk ? 8 : 2)
+      if (bulk) {
+        c.send(data)
+        assert.equal(c.cancelUpload(), true)
+        assert.equal(c.readyState, 3)
+      }
+      c.close()
+      server.close()
+      assert.equal(sockets.size, 0)
     },
-    () => {},
   )
-  const c = connectRelay(address, Broker)
-  t.after(() => {
-    c.close()
-    server.close()
-  })
-  const secret = 'private-test-' + randomUUID()
-  const data = secret + b64(nacl.randomBytes(38000))
-  await new Promise((res, rej) => {
-    const timer = setTimeout(() => rej(Error('no encrypted echo')), 5000)
-    c.on('message', (msg) => {
-      if (msg === 'welcome') c.send(data)
-      else {
-        assert.equal(msg, 'response:' + data)
-        clearTimeout(timer)
-        res()
-      }
-    })
-  })
-  assert(!payloads.some((p) => p.includes(secret)))
-  assert(payloads.length > 6)
-})

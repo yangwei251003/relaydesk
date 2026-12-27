@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { startHost } from './host.mjs'
 import { safeMessage } from './security.mjs'
 import { privateHome } from './private-home.mjs'
+import { notifyOwner } from './notify.mjs'
 
 const base = fileURLToPath(new URL('..', import.meta.url))
 const mode = process.argv[2] || 'owner'
@@ -35,6 +36,8 @@ try {
   privateHome(dir)
   running = await startHost({
     owner,
+    admin: owner,
+    notify: owner ? notifyOwner : undefined,
     dist,
     dir,
     network,

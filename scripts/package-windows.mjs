@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { zipSync } from 'fflate'
 import { statSync } from 'node:fs'
 import './notices.mjs'
+import { rtcFiles } from './rtc-bundle.mjs'
 
 if (process.platform !== 'win32' || process.arch !== 'x64')
   throw Error('Build on Windows x64 with an official Node.js executable')
@@ -37,6 +38,8 @@ for (const item of ['launch.mjs', 'setup-codex.mjs'])
 for (const item of ['fflate', 'tweetnacl', 'ws'])
   cpSync(join('node_modules', item), into(join('node_modules', item)), { recursive: true })
 cpSync('dist', into('dist'), { recursive: true })
+mkdirSync(into('node_modules/werift'))
+for (const [path, bytes] of Object.entries(rtcFiles)) writeFileSync(into(path), bytes)
 const runtime = into('runtime/node.exe')
 copyFileSync(process.execPath, runtime)
 copyFileSync(license, into('runtime/LICENSE.txt'))
@@ -62,7 +65,7 @@ if (signature.trim() !== 'OK') throw Error('Node.js signature could not be verif
 const scripts = {
   主机工作台: 'launch.mjs owner',
   本机连接器: 'launch.mjs client',
-  安装或登录Codex: 'setup-codex.mjs',
+  仅主机安装或登录Codex: 'setup-codex.mjs',
 }
 for (const [label, arg] of Object.entries(scripts)) {
   const data = [
@@ -84,12 +87,13 @@ writeFileSync(
       'Relaydesk 个人多设备工作台',
       '',
       '本程序仅供本人设备使用，不共享账号。请完整解压到当前 Windows 用户的个人目录。',
-      '使用本机已安装的官方 Codex 和已登录的本人 ChatGPT 账号，不复制任何登录凭据。',
+      '只有主机需要官方 Codex 和个人 ChatGPT 登录，不复制任何账号凭据。',
       '',
       '在另一台电脑使用已有主机',
-      '1. 如未安装官方 Codex，运行「安装或登录Codex.cmd」。首次登录请本人在官方页面完成。',
+      '1. 无需安装或登录 Codex。打开主机生成的邀请链接，选择复制完整链接。',
       '2. 运行「本机连接器.cmd」，输入主机生成的完整邀请链接，核对主机上的配对数字。',
-      '3. 在连接器中打开本机可信项目，使用本机命令、Git、依赖、插件和技能。',
+      '3. 选择本机可信项目。每次执行命令或应用改动前需在本机核对。开发工具使用你的系统权限。',
+      '任务所需的提示、文件、附件、记忆和命令输出会经过主机交给模型。历史保存在此浏览器。',
       '',
       '本机作为新的主机',
       '运行「主机工作台.cmd」，首次配置参见 https://github.com/yangwei251003/relaydesk 。',

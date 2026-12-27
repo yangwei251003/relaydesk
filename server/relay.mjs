@@ -39,6 +39,8 @@ export class CloudLink {
   }
   stop() {
     this.enabled = false
+    for (const p of this.hub.connections)
+      if (p.source === 'relay') this.hub.detach(p, '主机已关闭远程连接', true)
     clearTimeout(this.timer)
     this.active?.close()
     this.active = null
