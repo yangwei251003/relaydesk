@@ -89,9 +89,17 @@ export async function canRead(project: Project, ask = false) {
   if ((await dir.queryPermission(options)) === 'granted') return true
   return ask && (await dir.requestPermission(options)) === 'granted'
 }
-async function walk(root: FileSystemDirectoryHandle, segments: string[], create = false) {
+async function walk(
+  root: FileSystemDirectoryHandle,
+  segments: string[],
+  create = false,
+  allowed: () => boolean = () => true,
+) {
   let cur = root
-  for (const p of segments) cur = await cur.getDirectoryHandle(p, { create })
+  for (const p of segments) {
+    if (!allowed()) throw Error('本次写入已取消')
+    cur = await cur.getDirectoryHandle(p, { create })
+  }
   return cur
 }
 export async function list(
@@ -154,20 +162,32 @@ export async function prepare(
     throw Error('只能写入 50 万字符以内的 UTF-8 文本')
   return { path, previous: old, next, folder: false }
 }
-export async function commit(root: FileSystemDirectoryHandle, p: Proposal) {
+export async function commit(
+  root: FileSystemDirectoryHandle,
+  p: Proposal,
+  allowed: () => boolean = () => true,
+) {
+  const check = () => {
+    if (!allowed()) throw Error('本次写入已取消，项目或授权已变更')
+  }
+  check()
   const segments = parts(p.path)
   if (p.folder) {
-    await walk(root, segments, true)
+    await walk(root, segments, true, allowed)
     return
   }
   if ((await previous(root, p.path)) !== p.previous)
     throw Error('文件已在外部变化，已取消覆盖。请刷新后再试')
   const name = segments.pop()!,
-    dir = await walk(root, segments, true)
+    dir = await walk(root, segments, true, allowed)
+  check()
   const h = await dir.getFileHandle(name, { create: true })
+  check()
   const stream = await h.createWritable()
   try {
+    check()
     await stream.write(p.next)
+    check()
     await stream.close()
   } catch (e) {
     await stream.abort().catch(() => {})

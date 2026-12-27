@@ -1,0 +1,79 @@
+.generated {
+  margin: 18px 0 24px;
+  max-width: min(100%, 520px);
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.generated .image-preview {
+  position: relative;
+  display: block;
+  border-radius: 16px;
+  overflow: hidden;
+  cursor: zoom-in;
+  padding: 0;
+  max-width: 100%;
+  background: var(--soft);
+}
+.image-preview img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: min(55vh, 540px);
+  object-fit: contain;
+}
+.image-preview svg {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  color: white;
+  background: #0008;
+  padding: 7px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.generated figcaption,
+.generated small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.image-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.image-actions button,
+.image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 9px;
+  font-size: 12px;
+  min-height: 32px;
+  padding: 5px 9px;
+  background: var(--soft);
+}
+.image-actions button:hover,
+.image-chip:hover {
+  background: var(--hover);
+}
+.image-chip {
+  margin: 10px 12px 0;
+  color: var(--blue);
+}
+.image-view {
+  padding: 0 20px 16px;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  overflow: auto;
+}
+.image-view img {
+  width: 100%;
+  max-height: 66dvh;
+  object-fit: contain;
+  border-radius: 10px;
+}

@@ -5,36 +5,9 @@ import { TurnRunner } from './tasks.mjs'
 import { createPeer } from './rtc.mjs'
 import { PortableSkills } from './portable-skills.mjs'
 
-export function send(ws, msg) {
-  if (ws.readyState !== WebSocket.OPEN) return
-  if (ws.bufferedAmount > 12 * 1024 * 1024) {
-    ws.terminate()
-    return
-  }
-  ws.send(JSON.stringify(msg))
-}
-export function errorFrame(e, at) {
-  return { type: 'error', at, reason: safeMessage(e) }
-}
-export function listen(ws, fn, { limit = 200 } = {}) {
-  const limiter = new Limiter()
-  ws.on('error', () => ws.terminate())
-  ws.on('message', async (bytes, binary) => {
-    let at = 'request'
-    try {
-      if (binary || !limiter.allow('packet', limit, 10000)) {
-        ws.close(1008, 'Rate limit')
-        return
-      }
-      const data = JSON.parse(bytes.toString())
-      guard(data && typeof data.type === 'string' && data.type.length < 48)
-      at = data.type
-      await fn(data, bytes.length)
-    } catch (e) {
-      send(ws, errorFrame(e, at))
-    }
-  })
-}
+import { send, listen, errorFrame } from './wire.mjs'
+export { send, listen, errorFrame } from './wire.mjs'
+
 const cleanDeny = '配对未生效，请在主机重新授权'
 const reasonFor = (state) =>
   ({
@@ -367,6 +340,11 @@ export class Hub {
         if (!this.limiter.allow('probe:' + p.id, 18, 10000)) return
         if (p.busy && m.run === p.runner?.run?.id) await p.runner?.progress(m.run, true)
         else if (!p.busy && p.lastResult?.run && p.lastResult.run === m.run) send(ws, p.lastResult)
+        return
+      }
+      if (m.type === 'imageAck') {
+        if (p.kind === 'native' && m.trace !== p.trace) return
+        if (p.busy && !p.stopping) p.runner?.run?.image?.acknowledge(m)
         return
       }
       if (m.type === 'answer') {

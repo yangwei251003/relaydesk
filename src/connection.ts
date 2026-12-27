@@ -1,4 +1,4 @@
-import { connectRelay, parseLink } from '../shared/relay.mjs'
+import { connectRelay, parseLink } from '../shared/transport.mjs'
 import { deviceName, localGet, localSet, signIn } from './data'
 import type { Entry, Wire } from './types'
 
@@ -7,7 +7,7 @@ const params = new URLSearchParams(here.hash.slice(1))
 export const loopback = here.hostname === '127.0.0.1'
 export const localMode =
   loopback &&
-  (here.port === '43791' ||
+  ((__HOST_UI__ && here.port === '43791') ||
     here.port === '43793' ||
     params.has('local') ||
     sessionStorage.getItem('rd:local') !== null)
@@ -25,7 +25,7 @@ export const entry: Entry = {
   code: params.get('code') || '',
 }
 export const invited = !!(initial || entry.code || (direct && params.has('pair')))
-export const openAdmin = localMode && !!boot && params.get('admin') === '1'
+export const openAdmin = __HOST_UI__ && localMode && !!boot && params.get('admin') === '1'
 if (here.hash) history.replaceState(null, '', here.pathname + here.search)
 export const hasSaved = !!known.url
 export function cleanLink(link: string) {
@@ -90,6 +90,7 @@ export class Channel {
             'started',
             'steered',
             'activity',
+            'imageChunk',
             'progress',
             'message',
             'delta',
@@ -102,8 +103,16 @@ export class Channel {
         if (m.type === 'request' && !['file', 'input'].includes(m.kind)) return
       }
       if (m.type === 'local' && localMode) {
-        this.owner = m.role === 'owner'
-        this.send({ type: 'localAuth', secret: boot, adminUI: openAdmin })
+        if (!__HOST_UI__ && m.role !== 'client') {
+          source.close()
+          return
+        }
+        this.owner = __HOST_UI__ && m.role === 'owner'
+        this.send(
+          __HOST_UI__
+            ? { type: 'localAuth', secret: boot, adminUI: openAdmin }
+            : { type: 'localAuth', secret: boot },
+        )
         return
       }
       if (m.type === 'challenge' && !localMode) {

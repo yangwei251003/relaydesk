@@ -18,9 +18,9 @@ import {
 import { join, relative, isAbsolute, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { setImmediate as yieldIO } from 'node:timers/promises'
-import { validateFolder, blocked } from './codex.mjs'
+import { validateFolder, blocked } from './environment.mjs'
 import { createEntry } from './project.mjs'
-import { guard, secret, sha, DeskError } from './security.mjs'
+import { guard, secret, sha, DeskError } from './guards.mjs'
 const LIMIT = 500000
 const untrusted = /[\\:\x00-\x1f\x7f*?"<>|\u202a-\u202e\u2066-\u2069]|[ .]$/
 const protectedName =
@@ -121,7 +121,7 @@ export async function inspectWorkspace(root, tool, a, signal) {
   if (tool === 'read_file') {
     const { target, info } = safePath(root, a.path)
     const data = readChecked(target, info)
-    const at = a.offset
+    const at = a.offset === undefined ? 0 : a.offset
     guard(Number.isSafeInteger(at) && at >= 0 && at <= data.length, '读取位置无效')
     return {
       content: data.slice(at, at + 40000),

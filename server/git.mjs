@@ -2,9 +2,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { realpathSync, existsSync } from 'node:fs'
 import { resolve, join, relative, isAbsolute } from 'node:path'
-import { guard, DeskError } from './security.mjs'
+import { guard, DeskError } from './guards.mjs'
 import { commandEnv, locate } from './commands.mjs'
-import { blocked, validateFolder } from './codex.mjs'
+import { blocked, validateFolder } from './environment.mjs'
 const execute = promisify(execFile)
 const flags = [
   '--no-pager',

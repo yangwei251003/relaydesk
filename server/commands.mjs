@@ -3,8 +3,8 @@
 import { spawn, execFile } from 'node:child_process'
 import { delimiter, join, isAbsolute, relative, dirname, basename } from 'node:path'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { validateFolder, blocked } from './codex.mjs'
-import { guard, DeskError } from './security.mjs'
+import { validateFolder, blocked } from './environment.mjs'
+import { guard, DeskError } from './guards.mjs'
 const windows = process.platform === 'win32'
 const tools = new Set([
   'node',

@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process'
 import { join } from 'node:path'
-import { DeskError, guard, secret } from './security.mjs'
-import { psBinary, validateFolder } from './codex.mjs'
+import { DeskError, guard, secret } from './guards.mjs'
+import { psBinary, validateFolder } from './environment.mjs'
 import { commandEnv, redactOutput } from './commands.mjs'
 import { automationScript } from './windows-automation.mjs'
 

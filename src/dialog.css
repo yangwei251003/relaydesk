@@ -16,6 +16,122 @@ dialog {
   overflow: hidden;
   outline: none;
 }
+
+.browse-places select {
+  font: inherit;
+  font-size: 12px;
+  border-radius: 7px;
+  padding: 3px 8px;
+  max-width: 114px;
+  background: var(--soft);
+  border: 1px solid var(--stroke);
+  color: var(--ink);
+  cursor: pointer;
+}
+.browse-entry {
+  content-visibility: auto;
+  contain-intrinsic-block-size: 36px;
+}
+@media (max-height: 720px) {
+  .browse-entries {
+    height: clamp(110px, 33dvh, 265px);
+    min-height: 100px;
+  }
+}
+
+.folder-browser {
+  display: grid;
+  gap: 11px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.browse-tools,
+.browse-places,
+.browse-address {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.browse-tools .secondary,
+.browse-address .secondary {
+  height: 32px;
+  font-size: 13px;
+  gap: 5px;
+  padding-inline: 10px;
+}
+.browse-address {
+  flex-wrap: nowrap;
+}
+.browse-address input,
+.browse-search {
+  border: 1px solid var(--stroke);
+  background: var(--paper);
+  color: inherit;
+  border-radius: 9px;
+  height: 36px;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 13px;
+}
+.browse-address input:focus,
+.browse-search:focus {
+  outline: 2px solid #558cff85;
+}
+.browse-places:empty {
+  display: none;
+}
+.browse-places button,
+.browse-entries p button {
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 4px 9px;
+  background: var(--soft);
+  color: var(--text);
+}
+.browse-entries {
+  height: clamp(132px, 35dvh, 330px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--stroke);
+  border-radius: 11px;
+  padding: 5px;
+}
+.browse-entries p {
+  font-size: 13px;
+  padding: 28px 10px;
+  text-align: center;
+  color: var(--muted);
+}
+.browse-entry {
+  width: 100%;
+  padding: 8px 9px;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 9px;
+  border-radius: 7px;
+}
+.browse-entry span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.browse-entry svg:first-child {
+  color: #538fff;
+  fill: #548ceb1f;
+}
+.browse-entry:hover,
+.browse-places button:hover {
+  background: var(--hover);
+}
+.browse-entry:focus-visible {
+  outline: 2px solid #558cff85;
+}
 dialog[open] {
   display: flex;
   flex-direction: column;

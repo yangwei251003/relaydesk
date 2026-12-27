@@ -1,31 +1,23 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, basename } from 'node:path'
+import { join } from 'node:path'
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { commandEnv } from './commands.mjs'
-import { invalidName } from '../shared/paths.mjs'
+import { ImageWriter } from './device-image.mjs'
+import { folderRequest } from './folder-request.mjs'
 import { promisify } from 'node:util'
 import { WebSocket } from 'ws'
-import {
-  psEnv,
-  psBinary,
-  validateFolder,
-  loadExtensions,
-  localEnvironment,
-  scanTools,
-  listLocal,
-} from './codex.mjs'
-import { guard, DeskError, same, safeMessage, secret, cleanName } from './security.mjs'
+import { validateFolder, localEnvironment, scanTools, listLocal } from './environment.mjs'
+import { guard, DeskError, same, safeMessage, secret, cleanName } from './guards.mjs'
 import { LocalTurn } from './companion.mjs'
 import { createPeer } from './rtc.mjs'
 import { devicePlugins, selectPlugins } from './device-plugins.mjs'
 import { localSkills, selectedGuidance, previewText as readLocal } from './workspace.mjs'
-import { TurnRunner } from './tasks.mjs'
-import { send, errorFrame, listen } from './hub.mjs'
-import { createEntry, describeProject, projectsRoot, localProjectBase } from './project.mjs'
+import { send, errorFrame, listen } from './wire.mjs'
+import { createEntry, describeProject, projectsRoot } from './project.mjs'
 import { status, gitDiff } from './git.mjs'
-import { connectRelay, parseLink } from '../shared/relay.mjs'
+import { connectRelay, parseLink } from '../shared/transport.mjs'
 import { RelaySocket } from './relay-socket.mjs'
 import { WindowChoices, hasDesktop, openProjectApp } from './desktop.mjs'
 import { openItem, previewItem } from './project-files.mjs'
@@ -55,37 +47,6 @@ export function deviceAuth(key, nonce, info) {
   }
 }
 const exec = promisify(execFile)
-async function chooseFolder() {
-  const opts = { windowsHide: true, encoding: 'utf8', timeout: 120000, maxBuffer: 4096 }
-  try {
-    if (process.platform === 'win32') {
-      const script =
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $f=[System.Windows.Forms.FolderBrowserDialog]::new(); $f.Description='Relaydesk · 选择本机项目目录'; $f.ShowNewFolderButton=$true; $owner=[System.Windows.Forms.Form]::new(); $owner.TopMost=$true; if($f.ShowDialog($owner) -eq 'OK'){Write-Output $f.SelectedPath};$owner.Dispose();$f.Dispose()"
-      return (
-        await exec(
-          psBinary(),
-          [
-            '-NoProfile',
-            '-STA',
-            '-NonInteractive',
-            '-EncodedCommand',
-            Buffer.from(script, 'utf16le').toString('base64'),
-          ],
-          { ...opts, env: psEnv() },
-        )
-      ).stdout.trim()
-    }
-    if (process.platform === 'darwin')
-      return (
-        await exec('osascript', ['-e', 'POSIX path of (choose folder with prompt "Relaydesk")'], opts)
-      ).stdout.trim()
-    return (
-      await exec('zenity', ['--file-selection', '--directory', '--title=Relaydesk'], opts)
-    ).stdout.trim()
-  } catch {
-    throw new DeskError('文件夹选择已取消或不可用，也可以粘贴绝对路径')
-  }
-}
 export function checkEndpoint(raw, custom = '', gatewayPort = 43792) {
   let url
   try {
@@ -110,12 +71,17 @@ export { readLocal }
 // The hub never speaks the authenticated local UI protocol. A model request
 // can reach only the bounded LocalTurn created for this device's active task.
 export class NativeSession {
+  get owner() {
+    return false
+  }
+  get role() {
+    return 'client'
+  }
   constructor(ws, opts) {
     this.ws = ws
     this.opts = opts
-    this.owner = !!opts.hub
     this.windows = !this.owner && hasDesktop ? new WindowChoices() : null
-    this.rpc = null
+    this.imageWriter = new ImageWriter(this)
     this.models = []
     this.bindings = new Map()
     this.retries = 0
@@ -124,7 +90,7 @@ export class NativeSession {
     this.alive = true
     ws.once('close', () => this.dispose())
     listen(ws, (m) => this.receive(m))
-    send(ws, { type: 'local', role: this.owner ? 'owner' : 'client' })
+    send(ws, { type: 'local', role: this.role })
   }
   emit(m) {
     if (this.alive) send(this.ws, m)
@@ -135,7 +101,10 @@ export class NativeSession {
     void scanTools()
       .then((info) => {
         if (this.alive && this.auth)
-          this.emit({ type: 'deviceInfo', info: this.cwd ? describeProject(this.cwd) : info })
+          this.emit({
+            type: 'deviceInfo',
+            info: this.cwd ? describeProject(this.cwd, this.markers) : info,
+          })
       })
       .catch(() => this.emit({ type: 'deviceInfo', info: { ...localEnvironment(), scanning: false } }))
       .finally(() => {
@@ -143,10 +112,6 @@ export class NativeSession {
       })
   }
   async init() {
-    if (this.owner) {
-      await this.opts.hub.account()
-      this.models = this.opts.hub.modelInfo.models
-    }
     this.emit({
       type: 'environment',
       info: this.cwd ? describeProject(this.cwd) : localEnvironment(),
@@ -154,21 +119,6 @@ export class NativeSession {
       ready: this.owner || !!this.linked,
     })
     this.refreshTools()
-  }
-  async ownerEngine() {
-    guard(this.owner)
-    if (!this.rpc) this.rpc = this.opts.newRpc()
-    await this.rpc.ready()
-    const owner = await this.opts.hub.account()
-    guard(this.alive && owner === this.rpc.account.identity, '主机登录状态已更改')
-    if (!this.runner)
-      this.runner = new TurnRunner({
-        rpc: this.rpc,
-        web: false,
-        identity: owner,
-        canRun: () => this.alive && !!this.opts.hub.modelInfo,
-        emit: (m) => this.emit(m),
-      })
   }
   async receive(m) {
     if (!this.auth) {
@@ -178,12 +128,10 @@ export class NativeSession {
       }
       clearTimeout(this.expires)
       this.auth = true
-      if (this.owner && m.adminUI === true && this.opts.hub.takeInviteIntent())
-        this.emit({ type: 'showInvite' })
-      if (this.owner) this.opts.hub.registerAdmin(this.ws)
+      this.onLocalReady?.(m)
       this.emit({
         type: 'localReady',
-        role: this.owner ? 'owner' : 'client',
+        role: this.role,
         windows: !!this.windows,
         projectsRoot: projectsRoot(),
         saved: this.opts.saved?.() || null,
@@ -195,18 +143,7 @@ export class NativeSession {
       this.opts.shutdown()
       return
     }
-    if (m.type === 'admin') {
-      guard(this.owner, '仅限主机管理员')
-      if (m.action === 'tunnel') {
-        await this.opts.tunnel.toggle(m.enable === true)
-        return
-      }
-      if (m.action === 'shutdown') {
-        this.opts.shutdown()
-        return
-      }
-      return this.opts.hub.adminAction(this.ws, m)
-    }
+    guard(m.type !== 'admin', '仅限副机操作')
     if (m.type === 'retry') {
       await this.init()
       return
@@ -250,21 +187,29 @@ export class NativeSession {
         !this.owner && this.cwd && this.cwd === m.scope && !this.choosing && !this.testing,
         '请先在副机选择本机项目',
       )
+      let handled
       if (m.enable === true) {
         guard(
-          !this.queued &&
+          (!this.queued || (typeof m.pending === 'string' && this.queued.cwd === this.cwd)) &&
             typeof this.grantId === 'string' &&
             same(m.id, this.grantId) &&
             validateFolder(this.cwd) === this.cwd,
           '请在空闲的本机项目重新确认授权',
         )
+        if (this.queued) handled = this.queued.enableForPending(m.pending)
         this.trusted = this.cwd
       } else {
         this.trusted = undefined
         if (this.queued?.trusted) await this.receive({ type: 'stop' })
       }
       this.grantId = secret(20)
-      this.emit({ type: 'projectAccess', scope: this.cwd, enabled: !!this.trusted, id: this.grantId })
+      this.emit({
+        type: 'projectAccess',
+        scope: this.cwd,
+        enabled: !!this.trusted,
+        id: this.grantId,
+        handled,
+      })
       return
     }
     if (m.type === 'steer') {
@@ -313,49 +258,74 @@ export class NativeSession {
       }
       return
     }
-    if (m.type === 'folder') {
-      guard(!this.runner?.run && !this.queued && !this.choosing && !this.workstation, '请先完成当前操作')
-      this.choosing = true
-      let raw
-      try {
-        raw = m.path || (m.quick === true && m.newName ? localProjectBase() : await chooseFolder())
-      } finally {
-        this.choosing = false
-      }
-      if (!raw) {
-        this.emit({ type: 'cancelFolder' })
-        return
-      }
-      let cwd = validateFolder(raw)
-      guard(!this.runner?.run && !this.queued, '请先停止当前任务')
-      guard(this.alive && (this.owner || this.linked), '设备已断开')
-      if (m.newName !== undefined) {
-        guard(
-          typeof m.newName === 'string' &&
-            m.newName.trim() &&
-            !invalidName.test(m.newName) &&
-            !m.newName.includes('/'),
-          '项目名应为单个文件夹名',
-        )
-        createEntry(cwd, { path: m.newName, folder: true })
-        cwd = validateFolder(join(cwd, m.newName))
-      }
+    if (m.type === 'closeProject') {
+      guard(
+        !this.runner?.run && !this.queued && !this.choosing && !this.testing && this.cwd === m.scope,
+        '当前项目已变更或有任务进行中',
+      )
       this.windows?.clear()
+      this.imageWriter.cancel()
+      this.cwd = this.trusted = this.grantId = this.markers = undefined
+      this.scope = secret(15)
+      this.bindings.clear()
+      this.runner?.bindings.clear()
+      return
+    }
+    if (m.type === 'cancelBrowse') {
+      this.browsing?.abort()
+      this.browsing = undefined
+      return
+    }
+    if (m.type === 'browseFolders') {
+      guard(typeof m.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(m.id))
+      guard(!this.runner?.run && !this.queued && !this.choosing && !this.testing, '请先完成当前操作')
+      this.browsing?.abort()
+      const job = (this.browsing = new AbortController())
+      try {
+        const result = await folderRequest(m, job.signal)
+        if (!job.signal.aborted && (this.owner || this.linked))
+          this.emit({ type: 'folders', id: m.id, ...result })
+      } catch (e) {
+        if (!job.signal.aborted) this.emit({ type: 'folders', id: m.id, error: safeMessage(e) })
+      } finally {
+        if (this.browsing === job) this.browsing = undefined
+      }
+      return
+    }
+    if (m.type === 'folder') {
+      guard(
+        !this.runner?.run && !this.queued && !this.choosing && !this.workstation && !this.testing,
+        '请先完成当前操作',
+      )
+      this.browsing?.abort()
+      const job = (this.choosing = new AbortController())
+      let selected
+      try {
+        selected = await folderRequest(m, job.signal)
+      } finally {
+        if (this.choosing === job) this.choosing = undefined
+      }
+      const cwd = selected.path
+      guard(!this.runner?.run && !this.queued, '请先停止当前任务')
+      guard(!job.signal.aborted && this.alive && (this.owner || this.linked), '设备已断开')
+      this.windows?.clear()
+      this.imageWriter.cancel()
       this.cwd = cwd
+      this.markers = selected.markers
       this.trusted = undefined
       this.grantId = this.owner ? undefined : secret(20)
       this.scope = secret(15)
       this.emit({
         type: 'folder',
         path: cwd,
-        name: basename(cwd),
-        entries: listLocal(cwd),
+        name: selected.name,
+        entries: selected.entries,
         access: this.grantId,
       })
       if (this.runner) this.runner.bindings.clear()
       this.bindings.clear()
-      if (m.lazy === true && !this.owner) {
-        this.emit({ type: 'deviceInfo', info: describeProject(cwd) })
+      if (m.lazy === true) {
+        this.emit({ type: 'deviceInfo', info: describeProject(cwd, this.markers) })
         this.emit({ type: 'extensions', entries: [], lazy: true })
       } else await this.extensions()
       return
@@ -405,6 +375,7 @@ export class NativeSession {
         '请先停止任务并选择项目',
       )
       const path = createEntry(this.cwd, m)
+      this.markers = undefined
       this.emit({ type: 'created', path })
       this.emit({
         type: 'environment',
@@ -440,6 +411,19 @@ export class NativeSession {
       this.emit({ type: 'fileOpened', action: m.action })
       return
     }
+    if (m.type === 'saveImage') return this.imageWriter.part(m)
+    if (m.type === 'imageAck') {
+      if (this.owner) this.runner?.run?.image?.acknowledge(m)
+      else if (this.linked && this.queued?.image && this.queued.active && this.queued.run === m.run)
+        send(this.remote, {
+          type: 'imageAck',
+          id: m.id,
+          ok: m.ok === true,
+          run: m.run,
+          trace: this.queued.trace,
+        })
+      return
+    }
     if (m.type === 'answer') {
       if (!this.owner) {
         guard(this.queued, '本机任务已结束')
@@ -455,13 +439,11 @@ export class NativeSession {
       !this.runner?.run && !this.queued && !this.choosing && !this.workstation && !this.testing,
       '当前设备正忙',
     )
-    guard(this.cwd && m.task?.scope === this.cwd, '请打开要运行任务的本机项目')
-    if (this.owner) {
-      await this.ownerEngine()
-      guard(this.cwd === m.task.scope, '项目已变更')
-      await this.runner.start(m.task, this.cwd)
-      return
-    }
+    guard(
+      (this.cwd || m.task?.image === true) && m.task?.scope === this.cwd,
+      '请打开要运行任务的本机项目',
+    )
+    guard(!this.owner)
     guard(this.linked && this.remote?.readyState === WebSocket.OPEN, '主机已离线')
     guard(['agent', 'review', 'ask', 'plan'].includes(m.task.mode), '任务模式无效')
     const { chat, context, prompt, files, mode, model, effort, memory } = m.task
@@ -496,22 +478,24 @@ export class NativeSession {
       model,
       effort,
       skill,
-      project: true,
+      project: !!this.cwd,
       scope: this.scope,
       portable: m.task.portable,
+      image: m.task.image === true,
       plugins: tools.size > 0,
       memory: [hint, typeof memory === 'string' ? memory : ''].filter(Boolean).join('\n'),
     }
     const turn = (this.queued = new LocalTurn({
       cwd: this.cwd,
       mode,
-      trusted: this.trusted === this.cwd && mode === 'agent',
+      trusted: !!this.cwd && this.trusted === this.cwd && mode === 'agent' && !task.image,
       tools,
       emit: (x) => this.emit(x),
       send: (x) => {
         if (this.queued === turn && this.linked && turn.active) send(this.remote, x)
       },
     }))
+    turn.image = task.image
     send(this.remote, { type: 'start', task, trace: turn.trace })
     this.watchStart(turn)
   }
@@ -540,13 +524,6 @@ export class NativeSession {
       this.emit({ type: 'deviceInfo', info: this.cwd ? describeProject(this.cwd) : localEnvironment() })
       return
     }
-    await this.ownerEngine()
-    const cwd = this.cwd || this.rpc.cwd
-    const { bindings, entries, warnings } = await loadExtensions(this.rpc, cwd)
-    if ((this.cwd || this.rpc.cwd) !== cwd || !this.alive) return
-    this.runner.bindings = bindings
-    this.emit({ type: 'extensions', entries, warnings })
-    this.emit({ type: 'deviceInfo', info: this.cwd ? describeProject(this.cwd) : localEnvironment() })
   }
   cancelRetry() {
     clearTimeout(this.retryTimer)
@@ -690,9 +667,12 @@ export class NativeSession {
     })
   }
   unlink(forget = false, reason = '已断开主机', recover = false) {
+    this.imageWriter.cancel()
     this.trusted = undefined
     this.grantId = undefined
     this.workstation?.abort()
+    this.browsing?.abort()
+    this.choosing?.abort()
     this.windows?.clear()
     const old = this.remote
     this.remote = null
@@ -734,7 +714,5 @@ export class NativeSession {
     this.alive = false
     clearTimeout(this.expires)
     this.unlink()
-    if (this.runner) void this.runner.dispose()
-    else this.rpc?.close()
   }
 }

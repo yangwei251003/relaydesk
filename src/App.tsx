@@ -141,7 +141,7 @@ export function App({ pane }: { pane: Pane }) {
               </button>
             </>
           )}
-          {d.role === 'owner' ? (
+          {__HOST_UI__ && d.role === 'owner' ? (
             <button className="top-link" title="管理设备" onClick={() => d.modal('admin')}>
               <Monitor size={16} />
               <span>设备管理</span>
@@ -248,9 +248,13 @@ export function App({ pane }: { pane: Pane }) {
           ) : (
             <div className="footnote">
               {d.native
-                ? (d.role === 'owner' ? '主机 Codex · ' : '本机执行 · ') +
+                ? (__HOST_UI__ && d.role === 'owner' ? '主机 Codex · ' : '本机执行 · ') +
                   (d.mode === 'agent' ? (d.trusted ? '完全访问' : '项目写入') : '只读模式')
-                : '当前设备保存对话 · 文件修改需要确认'}
+                : d.mode !== 'agent'
+                  ? '当前设备保存对话 · 只读模式'
+                  : d.trusted
+                    ? '当前设备保存对话 · 项目内修改自动审批'
+                    : '当前设备保存对话 · 文件修改需要确认'}
             </div>
           )}
         </div>
@@ -258,19 +262,17 @@ export function App({ pane }: { pane: Pane }) {
           <footer className="statusbar">
             <button onClick={() => d.modal('device')}>
               <Monitor size={14} />
-              {d.role === 'owner' ? '主机 Codex' : d.native ? '副机工作台' : '浏览器工作区'}
+              {__HOST_UI__ && d.role === 'owner'
+                ? '主机 Codex'
+                : d.native
+                  ? '副机工作台'
+                  : '浏览器工作区'}
               <ChevronDown size={12} />
             </button>
             <span className="side-rule"></span>
             <button onClick={() => (d.canTrust ? d.changeAccess() : d.modal('settings'))}>
               <ShieldCheck size={14} />
-              {d.mode === 'agent'
-                ? d.native
-                  ? d.trusted
-                    ? '完全访问'
-                    : '按需审批'
-                  : '写入前确认'
-                : '只读'}
+              {d.mode === 'agent' ? (d.trusted ? '完全访问' : '按需审批') : '只读'}
             </button>
             <div className="stretch" />
             <button title="快捷键" onClick={() => d.modal('shortcuts')}>
@@ -473,14 +475,18 @@ function Sidebar({ d }: { d: Desk }) {
         <div className="device-row">
           <button
             className="device"
-            onClick={() => d.modal(d.role === 'owner' ? 'admin' : d.connected ? 'device' : 'connect')}
+            onClick={() =>
+              d.modal(__HOST_UI__ && d.role === 'owner' ? 'admin' : d.connected ? 'device' : 'connect')
+            }
           >
             <span className="avatar">
               <Monitor size={18} />
               <span className={'dot ' + (d.connected ? 'on' : '')} />
             </span>
             <span className="device-copy">
-              <strong>{d.role === 'owner' ? '主机管理台' : d.device?.name || '我的设备'}</strong>
+              <strong>
+                {__HOST_UI__ && d.role === 'owner' ? '主机管理台' : d.device?.name || '我的设备'}
+              </strong>
               <small>
                 {status}
                 {d.connected ? ' · ' + (d.native ? '本机环境' : '网页模式') : ''}
@@ -645,6 +651,17 @@ function Composer({ d }: { d: Desk }) {
           ))}
         </div>
       )}
+      {d.imageRequested && (
+        <button
+          className="image-chip"
+          onClick={() => d.chooseImage(false)}
+          aria-label="关闭 ImageGen"
+          title="关闭后将作为普通任务发送"
+        >
+          <ImagePlus size={15} /> ImageGen · {d.imageAvailable ? '生成图片' : '等待主机支持'}{' '}
+          <X size={13} />
+        </button>
+      )}
       <textarea
         ref={d.composer}
         rows={1}
@@ -655,15 +672,17 @@ function Composer({ d }: { d: Desk }) {
             ? d.prefs.followup === 'steer' && d.canSteer
               ? '补充当前任务，或点「排队」接着做…'
               : '继续输入，下一轮会自动发送…'
-            : d.mode === 'plan'
-              ? '描述目标，先让 Codex 拟一份计划'
-              : d.mode === 'review'
-                ? '让 Codex 检查项目中的风险和问题'
-                : d.mode === 'ask'
-                  ? '向 Codex 提问…'
-                  : d.chat
-                    ? '继续描述要完成的任务…'
-                    : '向 Codex 描述任务，输入 / 选择操作'
+            : d.imageRequested
+              ? '描述想生成的画面，也可以附上参考图片…'
+              : d.mode === 'plan'
+                ? '描述目标，先让 Codex 拟一份计划'
+                : d.mode === 'review'
+                  ? '让 Codex 检查项目中的风险和问题'
+                  : d.mode === 'ask'
+                    ? '向 Codex 提问…'
+                    : d.chat
+                      ? '继续描述要完成的任务…'
+                      : '向 Codex 描述任务，输入 / 选择操作'
         }
         maxLength={60000}
         onChange={(e) => {
@@ -728,6 +747,15 @@ function Composer({ d }: { d: Desk }) {
               <button onClick={() => choose('image/png,image/jpeg,image/webp')}>
                 <ImagePlus />
                 添加图片
+              </button>
+              <button
+                onClick={() => {
+                  close()
+                  d.chooseImage(true)
+                }}
+              >
+                <ImagePlus />
+                ImageGen 生成图片{d.connected && !d.imageAvailable ? '（主机未提供）' : ''}
               </button>
               <button
                 onClick={() => {
@@ -846,7 +874,9 @@ function Composer({ d }: { d: Desk }) {
             <Popup cls="model-pop" onClose={close}>
               <label>模型</label>
               {!d.models.length ? (
-                <button onClick={() => d.modal(d.role === 'owner' ? 'device' : 'connect')}>
+                <button
+                  onClick={() => d.modal(__HOST_UI__ && d.role === 'owner' ? 'device' : 'connect')}
+                >
                   <Link2 />
                   连接后获取模型列表
                 </button>

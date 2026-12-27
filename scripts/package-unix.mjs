@@ -1,10 +1,10 @@
-// One architecture-independent client archive. Node.js and the official Codex
-// binary are resolved on the target computer, never copied from another OS.
+// The client archive needs Node.js on the target computer, no Codex login.
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync, statSync, readdirSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, lstatSync, readdirSync, mkdirSync } from 'node:fs'
 import { zipSync, strToU8 } from 'fflate'
 import './notices.mjs'
+import { clientFiles } from './client-files.mjs'
 import { rtcFiles } from './rtc-bundle.mjs'
 const name = 'Relaydesk-macOS-Linux'
 const entries = {}
@@ -14,17 +14,12 @@ function add(path, contents, executable = false) {
     { os: 3, attrs: (executable ? 0o100755 : 0o100644) << 16 },
   ]
 }
-for (const dir of [
-  'dist',
-  'server',
-  'shared',
-  'node_modules/ws',
-  'node_modules/fflate',
-  'node_modules/tweetnacl',
-]) {
+for (const [path, bytes] of clientFiles()) add(path, bytes)
+for (const dir of ['node_modules/ws', 'node_modules/fflate', 'node_modules/tweetnacl']) {
   for (const file of readdirSync(dir, { recursive: true })) {
     const path = join(dir, file)
-    if (!statSync(path).isFile()) continue
+    if (lstatSync(path).isSymbolicLink()) throw Error('Package entry cannot be a symlink')
+    if (!lstatSync(path).isFile()) continue
     if (['server', 'shared'].includes(dir) && !/^[\w-]+\.mjs$/.test(file))
       throw Error('Unexpected file in server tree')
     if (
@@ -37,8 +32,7 @@ for (const dir of [
   }
 }
 for (const [path, bytes] of Object.entries(rtcFiles)) add(path, bytes)
-for (const file of ['scripts/launch.mjs', 'LICENSE', 'THIRD-PARTY-NOTICES.txt'])
-  add(file, readFileSync(file))
+for (const file of ['LICENSE', 'THIRD-PARTY-NOTICES.txt']) add(file, readFileSync(file))
 add('runtime/client-only', strToU8('1\n'))
 for (const role of ['client']) {
   const label = '副机工作台'

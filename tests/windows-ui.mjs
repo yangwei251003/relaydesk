@@ -4,7 +4,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -116,15 +116,36 @@ try {
   await client.getByRole('dialog').waitFor({ state: 'hidden' })
   const session = [...device.sessions][0]
   // Only the generated QA application is visible to the test connector.
-  session.windows = new WindowChoices(runWindowBridge, Date.now, [app])
+  session.windows = new WindowChoices(
+    async (request, signal) => {
+      const start = Date.now()
+      const result = await runWindowBridge(request, signal)
+      if (request.op === 'list')
+        console.log('Window enumeration', result.length, 'in', Date.now() - start, 'ms')
+      return result
+    },
+    Date.now,
+    [app],
+  )
+  const launching = Date.now()
   fixture = spawn(exe, [title], { stdio: 'ignore', windowsHide: true, cwd: root })
-  await delay(1200)
+  await wait(() => existsSync(join(root, 'fixture-ready')))
+  console.log('Fixture ready after', Date.now() - launching, 'ms')
   await btn(client, '添加附件或技能').click()
   assert(await btn(client, '打开项目终端').isVisible())
   assert(await btn(client, '在资源管理器中打开').isVisible())
   await btn(client, '操作本机窗口').click()
   const choice = client.getByRole('button', { name: /Relaydesk QA/ })
-  await choice.first().waitFor()
+  await choice
+    .first()
+    .waitFor()
+    .catch(async (e) => {
+      console.log(
+        'Window enumeration not ready',
+        await client.locator('.window-empty, .warning').allTextContents(),
+      )
+      throw e
+    })
   const match = client.locator('.window-list button').filter({ hasText: title })
   assert.equal(await match.count(), 1)
   if (process.env.RELAYDESK_SHOTS) {

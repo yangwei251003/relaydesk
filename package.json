@@ -1,7 +1,7 @@
 {
   "name": "relaydesk",
   "description": "Personal workspaces with a local Codex companion and revocable device pairing",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && vite build --mode client",
     "start": "node --use-env-proxy server/start.mjs owner",
     "client": "node --use-env-proxy server/start.mjs client",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
@@ -21,6 +21,7 @@
     "test:endurance": "node tests/endurance.mjs",
     "package:windows": "npm run build && node scripts/package-windows.mjs",
     "package:unix": "npm run build && node scripts/package-unix.mjs",
+    "test:workspaces": "npm run build && node tests/desktop-web.mjs",
     "test:browser": "npm run build && node tests/browser.mjs",
     "test:windows-ui": "npm run build && node tests/windows-ui.mjs"
   },

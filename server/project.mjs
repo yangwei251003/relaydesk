@@ -9,9 +9,9 @@ import {
   writeFileSync,
   readFileSync,
 } from 'node:fs'
-import { validateFolder, blocked, localEnvironment } from './codex.mjs'
+import { validateFolder, blocked, localEnvironment } from './environment.mjs'
 import { invalidName } from '../shared/paths.mjs'
-import { guard, DeskError } from './security.mjs'
+import { guard, DeskError } from './guards.mjs'
 
 export const projectsRoot = () => join(homedir(), 'Relaydesk Projects')
 // Local quick-create skips the shell folder picker and network locations.
@@ -47,11 +47,14 @@ const projectTools = [
   ['composer.json', 'PHP', ['php']],
   ['pubspec.yaml', 'Dart / Flutter', ['dart', 'flutter']],
 ]
-export function describeProject(root) {
+export function projectMarkers(root) {
+  return projectTools.map(([marker]) => marker).filter((name) => existsSync(join(root, name)))
+}
+export function describeProject(root, selected = projectMarkers(root)) {
   const env = localEnvironment()
   const detected = new Map()
   for (const [marker, name, alternatives] of projectTools) {
-    if (!existsSync(join(root, marker))) continue
+    if (!selected.includes(marker)) continue
     const tool = alternatives.find((x) => env.tools.includes(x))
     detected.set(name, { name, marker, tool: tool || '', hint: alternatives.join(' / ') })
   }

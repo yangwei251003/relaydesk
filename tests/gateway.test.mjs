@@ -60,6 +60,7 @@ async function rig(t) {
     dir,
     dist,
     owner: true,
+    publicDist: dist,
     network: false,
     newRpc: () => {
       const p = new FakeRpc()

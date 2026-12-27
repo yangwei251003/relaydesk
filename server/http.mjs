@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { Limiter } from './security.mjs'
+import { Limiter } from './guards.mjs'
 import { isIP } from 'node:net'
 
 const mime = {

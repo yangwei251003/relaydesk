@@ -8,6 +8,7 @@
 *.key
 node_modules/
 dist/
+dist-client/
 release/
 coverage/
 *.tsbuildinfo

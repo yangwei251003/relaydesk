@@ -3,10 +3,10 @@
 import { readFileSync, realpathSync, lstatSync, existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { isAbsolute, relative, join } from 'node:path'
-import { secret, guard, DeskError } from './security.mjs'
+import { secret, guard, DeskError } from './guards.mjs'
 import { describeProject } from './project.mjs'
 import { status, gitDiff } from './git.mjs'
-import { validateFolder } from './codex.mjs'
+import { validateFolder } from './environment.mjs'
 import { commandEnv, redactOutput, stopTree } from './commands.mjs'
 import { inspectWorkspace } from './workspace.mjs'
 const simple = /^[A-Za-z][a-zA-Z0-9_-]{0,45}$/
@@ -293,7 +293,7 @@ function stdio({ plugin, name, args, cwd }, signal) {
       params: {
         protocolVersion: '2025-11-25',
         capabilities: {},
-        clientInfo: { name: 'relaydesk', version: '1.2.0' },
+        clientInfo: { name: 'relaydesk', version: '1.3.0' },
       },
     })
   })

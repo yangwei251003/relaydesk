@@ -1,4 +1,4 @@
-import { guard, safeMessage, secret, DeskError } from './security.mjs'
+import { guard, safeMessage, secret, DeskError } from './guards.mjs'
 import { inspectWorkspace, propose, commitLocal } from './workspace.mjs'
 import { planCommand, executeCommand } from './commands.mjs'
 import { pluginRequest, runPlugin } from './device-plugins.mjs'
@@ -30,6 +30,21 @@ export class LocalTurn {
   result(id, ok, text, answers) {
     if (this.active) this.send({ type: 'answer', id, ok, text: text.slice(0, 96000), answers })
   }
+  enableForPending(id) {
+    const eligible = (job) => job && ['file', 'command', 'plugin'].includes(job.kind)
+    guard(
+      this.active && this.mode === 'agent' && !this.trusted && eligible(this.pending.get(id)),
+      '当前审批已失效',
+    )
+    this.trusted = true
+    const ids = []
+    for (const [key, job] of this.pending) {
+      if (!eligible(job)) continue
+      ids.push(key)
+      this.schedule(key, job)
+    }
+    return ids
+  }
   offer(request, details, job) {
     guard(this.pending.size < 10, '待确认的操作过多')
     const id = secret(20)
@@ -37,27 +52,30 @@ export class LocalTurn {
     // Only the authenticated local UI can opt into a trusted project. Never
     // take consent from a model, project file, remote peer or task arguments.
     if (this.trusted && ['file', 'command', 'plugin'].includes(job.kind)) {
-      this.serial = this.serial
-        .then(async () => {
-          if (!this.active || !this.pending.has(id)) return
-          this.emit({
-            type: 'localActivity',
-            label:
-              '完全访问 · ' +
-              (job.kind === 'file'
-                ? '写入 ' + job.proposal.path
-                : job.kind === 'command'
-                  ? '运行 ' + job.plan.program
-                  : job.job.plugin.name + ' / ' + job.job.name),
-          })
-          await this.answer({ id, ok: true })
-        })
-        .catch(() => {
-          if (this.active) this.result(request.id, false, '本机操作未能完成')
-        })
+      this.schedule(id, this.pending.get(id))
       return
     }
     this.emit({ type: 'request', id, ...details })
+  }
+  schedule(id, job) {
+    this.serial = this.serial
+      .then(async () => {
+        if (!this.active || !this.pending.has(id)) return
+        this.emit({
+          type: 'localActivity',
+          label:
+            '完全访问 · ' +
+            (job.kind === 'file'
+              ? '写入 ' + job.proposal.path
+              : job.kind === 'command'
+                ? '运行 ' + job.plan.program
+                : job.job.plugin.name + ' / ' + job.job.name),
+        })
+        await this.answer({ id, ok: true })
+      })
+      .catch(() => {
+        if (this.active) this.result(job.remote, false, '本机操作未能完成')
+      })
   }
   async receive(x) {
     if (!this.active || x.trace !== this.trace) return
@@ -70,6 +88,23 @@ export class LocalTurn {
       return
     }
     if (!this.started) return
+    if (
+      x.type === 'imageChunk' &&
+      this.image &&
+      x.run === this.run &&
+      typeof x.data === 'string' &&
+      x.data.length <= 1048576
+    ) {
+      this.emit({
+        type: 'imageChunk',
+        run: this.run,
+        id: x.id,
+        part: x.part,
+        total: x.total,
+        data: x.data,
+      })
+      return
+    }
     if (x.type === 'progress' && x.run === this.run) {
       this.emit({
         type: 'progress',
@@ -83,6 +118,7 @@ export class LocalTurn {
       })
       return
     }
+    if (this.image && x.type !== 'activity') return
     if (x.type === 'steered' && x.run === this.run && typeof x.id === 'string')
       this.emit({ type: 'steered', run: this.run, id: x.id.slice(0, 64) })
     if (x.type === 'activity' && typeof x.label === 'string')

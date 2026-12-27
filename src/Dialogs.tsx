@@ -3,6 +3,9 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  ChevronLeft,
+  ArrowUp,
+  Home,
   CircleHelp,
   Download,
   Folder,
@@ -48,7 +51,7 @@ export function Dialogs({ d }: { d: Desk }) {
   const [busy, setBusy] = useState(false)
   const [small, setSmall] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
-  if (d.dialog === 'admin' && d.role === 'owner') return <Admin d={d} />
+  if (__HOST_UI__ && d.dialog === 'admin' && d.role === 'owner') return <Admin d={d} />
   const modal = (title: string, body: ReactNode, footer?: ReactNode, wide = false) => (
     <Modal title={title} close={d.close} wide={wide}>
       <div className="modal-body">{body}</div>
@@ -71,7 +74,7 @@ export function Dialogs({ d }: { d: Desk }) {
         }
       }
       return modal(
-        d.role === 'owner' ? '主机连接' : local ? '连接我的主机' : '连接主机',
+        __HOST_UI__ && d.role === 'owner' ? '主机连接' : local ? '连接我的主机' : '连接主机',
         d.status === 'pending' ? (
           <div className="pending">
             <ShieldCheck size={36} />
@@ -89,7 +92,7 @@ export function Dialogs({ d }: { d: Desk }) {
               <div>
                 <strong>只连接你自己的设备</strong>
                 <p>
-                  {d.role === 'owner'
+                  {__HOST_UI__ && d.role === 'owner'
                     ? '请在这台主机的官方 Codex 登录后重新检测。'
                     : local
                       ? '主机提供模型。本机读写文件和执行命令，无需安装或登录 Codex。'
@@ -97,7 +100,7 @@ export function Dialogs({ d }: { d: Desk }) {
                 </p>
               </div>
             </div>
-            {d.role !== 'owner' && (
+            {(!__HOST_UI__ || d.role !== 'owner') && (
               <>
                 {(!direct || local) && (
                   <label className="field">
@@ -152,7 +155,7 @@ export function Dialogs({ d }: { d: Desk }) {
             {d.reason && <div className="warning">{d.reason}</div>}
             <div className="hint privacy">
               <LockKeyhole size={15} />
-              {d.role === 'owner'
+              {__HOST_UI__ && d.role === 'owner'
                 ? '请只在官方 Codex 中登录。'
                 : '历史记录保存在此浏览器。任务需要的内容会经加密连接发送到主机，再交给模型。'}
             </div>
@@ -193,11 +196,11 @@ export function Dialogs({ d }: { d: Desk }) {
                 className="primary"
                 disabled={locked}
                 onClick={() =>
-                  d.role === 'owner' ? d.send({ type: 'retry' }) : d.connect(d.connection)
+                  __HOST_UI__ && d.role === 'owner' ? d.send({ type: 'retry' }) : d.connect(d.connection)
                 }
               >
                 {locked ? spin : <Link2 size={16} />}
-                {locked ? '连接中…' : d.role === 'owner' ? '重新检测' : '连接主机'}
+                {locked ? '连接中…' : __HOST_UI__ && d.role === 'owner' ? '重新检测' : '连接主机'}
               </button>
             </>
           )}
@@ -205,6 +208,155 @@ export function Dialogs({ d }: { d: Desk }) {
       )
     }
     case 'project':
+      if (d.native && d.folderList) {
+        const page = d.folderList
+        const creating = createProject && !!newName.trim()
+        const choose = () => d.openFolder('native', page.path, creating ? newName.trim() : undefined)
+        const items: { path: string; name: string }[] = (page.entries || []).filter(
+          (x: { name: string }) => x.name.toLowerCase().includes(query.trim().toLowerCase()),
+        )
+        function go(path: string) {
+          setQuery('')
+          d.browseFolders(path)
+        }
+        return modal(
+          creating ? '选择新项目的位置' : '选择本机文件夹',
+          <div className="folder-browser">
+            <div className="browse-tools">
+              <button
+                className="secondary"
+                disabled={d.opening}
+                onClick={() => {
+                  setQuery('')
+                  d.exitBrowse()
+                }}
+              >
+                <ChevronLeft size={15} />
+                返回
+              </button>
+              <button
+                className="secondary"
+                disabled={d.opening || !page.parent}
+                onClick={() => go(page.parent)}
+                title="上一级目录"
+              >
+                <ArrowUp size={16} />
+                上一级
+              </button>
+              <button className="secondary" disabled={d.opening} onClick={() => go('')}>
+                <Home size={15} />
+                个人目录
+              </button>
+            </div>
+            <form
+              className="browse-address"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const path = String(new FormData(e.currentTarget).get('location') || '').trim()
+                go(path)
+              }}
+              key={page.path}
+            >
+              <input
+                aria-label="目录路径"
+                name="location"
+                defaultValue={page.path || ''}
+                placeholder="输入本机路径或盘符，按回车前往"
+                spellCheck={false}
+              />
+              <button disabled={d.opening} className="secondary">
+                前往
+              </button>
+            </form>
+            <div className="browse-places">
+              {page.windows && (
+                <select
+                  value=""
+                  aria-label="其他盘符"
+                  disabled={d.opening}
+                  onChange={(e) => {
+                    if (e.target.value) go(e.target.value + ':\\')
+                  }}
+                >
+                  <option value="">其他盘符</option>
+                  {[...'CDEFGHIJKLMNOPQRSTUVWXYZAB'].map((letter) => (
+                    <option key={letter} value={letter}>
+                      {letter} 盘
+                    </option>
+                  ))}
+                </select>
+              )}
+              {(page.places || []).slice(1).map((x: { name: string; path: string }) => (
+                <button key={x.path} title={x.path} disabled={d.opening} onClick={() => go(x.path)}>
+                  {x.name}
+                </button>
+              ))}
+            </div>
+            {!page.loading && !page.error && (
+              <input
+                className="browse-search"
+                type="search"
+                placeholder="筛选当前目录下的文件夹"
+                aria-label="筛选文件夹"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            )}
+            <div
+              key={'entries' + page.path}
+              className="browse-entries"
+              aria-label="本机子文件夹"
+              aria-busy={!!page.loading}
+            >
+              {page.loading ? (
+                <p role="status">{spin} 正在读取本机目录…</p>
+              ) : page.error ? (
+                <p role="alert">
+                  {page.error} <button onClick={() => go(page.path || '')}>重新读取</button>
+                </p>
+              ) : (
+                <>
+                  {!items.length && <p>{query ? '没有匹配的文件夹' : '没有可显示的子文件夹'}</p>}
+                  {items.map((item) => (
+                    <button
+                      className="browse-entry"
+                      key={item.path}
+                      title={item.path}
+                      disabled={d.opening}
+                      onClick={() => go(item.path)}
+                    >
+                      <Folder size={17} />
+                      <span>{item.name}</span>
+                      <ChevronRight size={15} />
+                    </button>
+                  ))}
+                  {page.more && <p>目录很大，未列出全部文件夹。可在上方直接输入完整路径。</p>}
+                </>
+              )}
+            </div>
+            {creating ? (
+              <p className="hint">将在此目录新建「{newName.trim()}」，保留同名文件。</p>
+            ) : !page.selectable && !page.loading && !page.error ? (
+              <p className="hint">请进入具体项目，不能直接打开整个个人目录或磁盘。</p>
+            ) : null}
+          </div>,
+          <>
+            <button className="secondary" onClick={d.exitBrowse} disabled={d.opening}>
+              取消
+            </button>
+            <button
+              className="primary"
+              disabled={
+                d.opening || d.busy || !page.path || !(creating ? page.canCreate : page.selectable)
+              }
+              onClick={choose}
+            >
+              {d.opening ? '正在打开…' : creating ? '在此创建并打开' : '打开当前文件夹'}
+            </button>
+          </>,
+          true,
+        )
+      }
       return modal(
         '打开项目',
         <>
@@ -213,7 +365,11 @@ export function Dialogs({ d }: { d: Desk }) {
               <button
                 className="choice"
                 disabled={d.opening || d.busy}
-                onClick={() => d.openFolder('native')}
+                onClick={() => {
+                  setCreateProject(false)
+                  setQuery('')
+                  d.browseFolders(folder.trim() || d.project?.path || '')
+                }}
               >
                 <FolderOpen />
                 <span>
@@ -282,7 +438,10 @@ export function Dialogs({ d }: { d: Desk }) {
                       <button
                         className="secondary"
                         disabled={!newName.trim() || d.opening || d.busy}
-                        onClick={() => d.openFolder('native', '', newName.trim())}
+                        onClick={() => {
+                          setQuery('')
+                          d.browseFolders()
+                        }}
                       >
                         选择其他位置并创建
                       </button>
@@ -290,7 +449,7 @@ export function Dialogs({ d }: { d: Desk }) {
                   )}
                 </>
               )}
-              <p className="hint">仅打开你信任的项目。默认逐项确认，副机可在项目中开启完全访问。</p>
+              <p className="hint">可直接输入本机路径，或在工作台中浏览。仅打开你信任的项目。</p>
             </div>
           ) : (
             <>
@@ -302,7 +461,7 @@ export function Dialogs({ d }: { d: Desk }) {
                 >
                   <FolderOpen />
                   <span>
-                    打开本机文件夹<small>自行选择允许读写的目录，每次更改前确认</small>
+                    打开本机文件夹<small>选择允许读写的目录，开启完全访问可自动审批代码</small>
                   </span>
                   <ChevronRight />
                 </button>
@@ -915,7 +1074,7 @@ export function Dialogs({ d }: { d: Desk }) {
               <span>关闭副机工作台</span>
             </button>
           )}
-          {d.role === 'owner' && (
+          {__HOST_UI__ && d.role === 'owner' && (
             <button
               className="choice slim danger-text"
               onClick={() =>
@@ -932,7 +1091,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.2.0 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.3.0 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>
@@ -957,7 +1116,10 @@ export function Dialogs({ d }: { d: Desk }) {
           {d.reason && <div className="warning">{d.reason}</div>}
           <div className="fact-list">
             <div>
-              模型来源 <strong>{d.role === 'owner' ? '当前主机的 Codex' : '已配对的主机 Codex'}</strong>
+              模型来源{' '}
+              <strong>
+                {__HOST_UI__ && d.role === 'owner' ? '当前主机的 Codex' : '已配对的主机 Codex'}
+              </strong>
             </div>
             <div>
               项目位置 <strong>{d.project?.name || '尚未选择'}</strong>
@@ -965,17 +1127,19 @@ export function Dialogs({ d }: { d: Desk }) {
             <div>
               命令与 Git{' '}
               <strong>
-                {d.role === 'owner'
+                {__HOST_UI__ && d.role === 'owner'
                   ? '本机 Codex 沙箱'
                   : d.native
-                    ? '本机执行，逐条批准'
+                    ? d.trusted
+                      ? '本机执行，自动审批'
+                      : '本机执行，按需审批'
                     : '需要副机工作台'}
               </strong>
             </div>
             <div>
               技能和插件{' '}
               <strong>
-                {d.role === 'owner'
+                {__HOST_UI__ && d.role === 'owner'
                   ? '来自主机 Codex'
                   : d.native
                     ? '本机技能和项目工具'
@@ -985,7 +1149,7 @@ export function Dialogs({ d }: { d: Desk }) {
             <div>
               连接方式{' '}
               <strong>
-                {d.role === 'owner'
+                {__HOST_UI__ && d.role === 'owner'
                   ? '本机'
                   : d.connected
                     ? d.route === 'direct'
@@ -1090,13 +1254,13 @@ export function Dialogs({ d }: { d: Desk }) {
             </>
           ) : null}
           <p className="hint">
-            {d.role === 'owner'
+            {__HOST_UI__ && d.role === 'owner'
               ? '关闭网页后，主机工作台仍在后台运行。退出服务、退出 Codex 登录或主机离线后，配对设备将无法使用模型。'
               : '项目和历史保存在此设备。模型所需的提示、附件、记忆及工具结果会经加密连接发往主机，由主机交给模型。管理页不展示内容，主机进程处理时可接触明文。'}
           </p>
         </>,
         <>
-          {d.role === 'owner' ? (
+          {__HOST_UI__ && d.role === 'owner' ? (
             <button className="primary" onClick={() => d.modal('admin')}>
               设备管理
             </button>
@@ -1134,7 +1298,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </div>
           </div>
           <ol className="instructions">
-            <li>在主机启动「主机工作台」，进入设备管理，生成本人专用的邀请链接。</li>
+            <li>从已登录 Codex 的主机取得本人专用的一次性邀请链接。</li>
             <li>
               在这台电脑下载并完整解压，双击「副机工作台」。在新页面粘贴完整邀请链接，点击「连接主机」。
             </li>
@@ -1292,7 +1456,7 @@ function Extensions({ d }: { d: Desk }) {
               ) : tab === 'plugin' ? (
                 <>
                   <Puzzle size={24} />
-                  <p>使用副机工作台可调用这台电脑的项目工具。主机上的已登录插件仅在主机工作台使用。</p>
+                  <p>可在副机工作台调用本机项目工具。已登录的账号插件不会跨设备转移。</p>
                   <button className="secondary" onClick={() => d.modal('download')}>
                     查看副机工作台
                   </button>
@@ -1303,17 +1467,28 @@ function Extensions({ d }: { d: Desk }) {
             </div>
           )}
         </div>
-        {tab === 'plugin' && d.role !== 'owner' && (
-          <p className="hint">
-            官方 ImageGen 与 ChatGPT
-            账号插件在当前隔离模式中不可用。你可以上传图片给支持视觉的模型，或用「矢量绘图」生成 SVG
-            文件。
-          </p>
+        {tab === 'plugin' && (
+          <div className="hint">
+            {d.imageAvailable ? (
+              <button
+                className="primary"
+                onClick={() => {
+                  d.close()
+                  d.chooseImage(true)
+                }}
+              >
+                使用官方 ImageGen
+              </button>
+            ) : (
+              '主机暂未提供 ImageGen，连接后请检查版本与模型能力。'
+            )}
+            {d.imageAvailable && <p>描述画面，或添加参考图片后说明修改要求。原图可下载到当前设备。</p>}
+          </div>
         )}
         <p className="hint">
           {tab === 'skill'
             ? '导入的 Markdown 指令只在选中时随任务发送，不自动执行脚本。请只使用可信内容。'
-            : d.role === 'owner'
+            : __HOST_UI__ && d.role === 'owner'
               ? '显示官方接口返回的已安装插件，实际功能取决于插件授权。'
               : d.role === 'client'
                 ? '仅在本轮启用选中的工具。开启完全访问后自动执行。自定义 MCP 插件由此电脑的 plugins.json 配置。'

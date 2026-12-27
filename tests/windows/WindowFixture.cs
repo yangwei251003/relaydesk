@@ -10,6 +10,7 @@ internal sealed class WindowFixture : Form {
   }}
   public WindowFixture(string tag) {
     this.Text = tag;
+    Shown += (sender,args)=>System.IO.File.WriteAllText(System.IO.Path.Combine(Application.StartupPath,"fixture-ready"),"ready");
     ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
     var desk=Screen.PrimaryScreen.WorkingArea;
     Location=new Point(desk.X+50,desk.Y+55);

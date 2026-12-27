@@ -1,6 +1,6 @@
 // Only a small, explicit subset of local MCP forms is supported. Never open a
 // verification URL automatically or collect login challenges in the workspace.
-import { guard } from './security.mjs'
+import { guard } from './guards.mjs'
 const sensitive =
   /(?:password|private.?key|passcode|secret|api.?key|credential|access.?token|auth.?token|one.?time.?code|验证码|私钥|密钥|口令|密码)/i
 const allowed = ['string', 'integer', 'number', 'boolean']

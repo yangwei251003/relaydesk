@@ -4,6 +4,8 @@ import { loadAll, loadChat, put, remove, localGet, localSet, cleanError } from '
 import * as fs from './files'
 import { retain, removeSources, getSource, clearSources } from './attachments'
 import { describeFiles, attachmentChunk } from './large-files'
+import { imageIntent } from '../shared/image-intent.mjs'
+import { ImageReceiver, generatedFile, forgetGenerated, savePng, type Generated } from './generated'
 import { createPatch } from 'diff'
 import type {
   GitStatus,
@@ -38,6 +40,7 @@ const settings: Preferences = {
 }
 import type { Pane } from './Workspaces'
 type Draft = {
+  image?: boolean
   id: string
   draft: string
   files: DataFile[]
@@ -134,6 +137,39 @@ export function useDesk(pane: Pane) {
   const [hasWindows, setHasWindows] = useState(false)
   const [projectsRoot, setProjectsRoot] = useState('')
   const [trusted, setTrusted] = useState(false)
+  // Never trust a flag in a task or in saved history. Match a live directory
+  // handle and a paired socket in this tab only, including after async work.
+  const webGrant = useRef<
+    { id: string; folder: FileSystemDirectoryHandle; socket: typeof channel.socket } | undefined
+  >(undefined)
+  function resetAccess() {
+    webGrant.current = undefined
+    setTrusted(false)
+  }
+  function matchesGrant(p: Project) {
+    const g = webGrant.current
+    return (
+      !!g &&
+      g.id === p.id &&
+      g.folder === p.folder &&
+      g.socket === channel.socket &&
+      g.socket?.readyState === 1
+    )
+  }
+  function enableWebAccess(p: Project) {
+    if (
+      native ||
+      !p.folder ||
+      currentProject.current?.folder !== p.folder ||
+      channel.socket?.readyState !== 1 ||
+      !connected
+    )
+      return false
+    webGrant.current = { id: p.id, folder: p.folder, socket: channel.socket }
+    setTrusted(true)
+    notify('完全访问已开启 · 本窗口自动审批项目内的文件修改')
+    return true
+  }
   const [accessId, setAccessId] = useState('')
   const [parallel, setParallel] = useState(false)
   const lazyExtensions = useRef(false)
@@ -162,10 +198,45 @@ export function useDesk(pane: Pane) {
   const [git, setGit] = useState<GitStatus>()
   const [showFiles, setShowFiles] = useState(false)
   const [approval, setApproval] = useState<Approval>()
-  const [draft, setDraft] = useState('')
+  const [draft, setDraftValue] = useState('')
+  const [imageChoice, setImageChoice] = useState<boolean | undefined>()
+  const receiver = useRef<ImageReceiver | undefined>(undefined)
+  const pendingImageWrite = useRef<{ id: string; finish: (reason?: string) => void } | undefined>(
+    undefined,
+  )
+  function setDraft(text: string) {
+    setDraftValue(text)
+    if (!text) setImageChoice(undefined)
+  }
   const [mode, setMode] = useState<Mode>(prefs.mode)
   const [mobile, setMobile] = useState(false)
   const [opening, setOpening] = useState(false)
+  const [folderList, setFolderList] = useState<Wire>()
+  const browseId = useRef('')
+  const browseTimeout = useRef(0)
+  function exitBrowse() {
+    window.clearTimeout(browseTimeout.current)
+    if (browseId.current && native && connected) send({ type: 'cancelBrowse' })
+    browseId.current = ''
+    setFolderList(undefined)
+  }
+  function browseFolders(path = '') {
+    if (!native || !connected || busy || opening) return
+    const id = crypto.randomUUID()
+    window.clearTimeout(browseTimeout.current)
+    browseId.current = id
+    setFolderList((last) => ({ path, places: last?.places, windows: last?.windows, loading: true }))
+    if (!send({ type: 'browseFolders', id, path })) {
+      setFolderList({ path, error: '连接已断开，请重新连接后再试' })
+      return
+    }
+    browseTimeout.current = window.setTimeout(() => {
+      if (browseId.current !== id) return
+      browseId.current = ''
+      setFolderList({ path, error: '未收到目录信息。可返回粘贴路径或切换目录。' })
+      send({ type: 'cancelBrowse' })
+    }, 8000)
+  }
   const [diagnostic, setDiagnostic] = useState<{ busy: boolean; info: string; scope: string }>()
   const [archived, setArchived] = useState(false)
   const [authorized, setAuthorized] = useState(false)
@@ -192,7 +263,23 @@ export function useDesk(pane: Pane) {
   const chat = chats.find((x) => x.id === active)
   const model = models.find((m) => m.id === prefs.model) || models.find((m) => m.default) || models[0]
   const effort = model?.efforts.includes(prefs.effort) ? prefs.effort : model?.effort || ''
-  const pendingCount = admin?.devices.filter((d) => d.status === 'pending').length || 0
+  const imageAvailable = !!model?.imageGeneration
+  const imageRequested =
+    mode === 'agent' &&
+    (imageChoice ??
+      (imageIntent(draft) && !picked.length && !windowPick && files.every((f) => f.kind === 'image')))
+  function chooseImage(enable: boolean) {
+    if (enable) {
+      if (!imageAvailable) return notify('请让主机更新到支持 ImageGen 的版本并核实模型能力')
+      if (picked.length || windowPick || files.some((f) => f.kind !== 'image'))
+        return notify('使用 ImageGen 前请移除插件、窗口和非图片附件')
+      if (draft === '/') setDraftValue('')
+      setMode('agent')
+    }
+    setImageChoice(enable)
+    window.setTimeout(() => composer.current?.focus(), 60)
+  }
+  const pendingCount = (__HOST_UI__ && admin?.devices.filter((d) => d.status === 'pending').length) || 0
   const connected = status === 'connected'
   const notify = (s: string) => {
     window.clearTimeout(toastTimer.current)
@@ -207,12 +294,13 @@ export function useDesk(pane: Pane) {
     })
   }
   function modal(d: Dialog) {
-    if (d === 'admin' && !channel.owner) return
+    if (__HOST_UI__ && d === 'admin' && !channel.owner) return
     if (d === 'extensions' && lazyExtensions.current) refreshExt()
     setDialog(d)
     setMobile(false)
   }
   function close() {
+    if (native && folderList) exitBrowse()
     setDialog('')
     setAttachment(undefined)
     setConfirm(undefined)
@@ -225,11 +313,29 @@ export function useDesk(pane: Pane) {
     return channel.send(m)
   }
   function adminOp(action: string, fields: Wire = {}) {
-    if (!channel.owner || !native) return
+    if (!__HOST_UI__ || !channel.owner || !native) return
     send({ type: 'admin', action, ...fields })
   }
   function changeAccess() {
-    if (!connected || role !== 'client' || !accessId || !project?.path) return
+    if (!connected || !project) return
+    if (!native && project.folder) {
+      if (matchesGrant(project)) {
+        resetAccess()
+        if (activeRun.current) stop()
+        notify('已收回完全访问，后续文件修改需要确认')
+      } else if (!busy) {
+        ensure(
+          '为当前项目开启完全访问？',
+          '本窗口将自动创建文件夹、写入和修改「' +
+            project.name +
+            '」内的文件和代码。仍会核对路径和外部改动。网页不能运行系统命令。切换项目、断开连接、刷新或手动收回后失效。',
+          '开启完全访问',
+          () => enableWebAccess(project),
+        )
+      }
+      return
+    }
+    if (role !== 'client' || !accessId || !project.path) return
     const action = { type: 'projectAccess', scope: project.path, id: accessId }
     if (trusted) {
       send({ ...action, enable: false })
@@ -261,6 +367,8 @@ export function useDesk(pane: Pane) {
     else setPaused(status !== 'completed' || stopping.current)
     stopping.current = false
     setRunKey('')
+    receiver.current?.cancel()
+    receiver.current = undefined
     currentRun.current = ''
     setPhase('')
     releaseChat.current?.()
@@ -283,7 +391,8 @@ export function useDesk(pane: Pane) {
   }
   function connectionFail(msg: string) {
     setRecovery('')
-    setTrusted(false)
+    exitBrowse()
+    resetAccess()
     setAccessId('')
     setParallel(false)
     clearWindow()
@@ -390,6 +499,7 @@ export function useDesk(pane: Pane) {
     else void showFile(path)
   }
   function startProject(p: Project) {
+    if (!native && !matchesGrant(p)) resetAccess()
     clearWindow()
     const next = [p, ...projects.filter((x) => x.id !== p.id)]
     setProjects(next)
@@ -430,7 +540,7 @@ export function useDesk(pane: Pane) {
         return
       }
       setOpening(true)
-      send({ type: 'folder', path: p.path, lazy: true })
+      if (!send({ type: 'folder', path: p.path, lazy: true })) setOpening(false)
       return
     }
     try {
@@ -471,7 +581,7 @@ export function useDesk(pane: Pane) {
           modal('connect')
           return
         }
-        send({ type: 'folder', path: value, newName, quick, lazy: true })
+        if (!send({ type: 'folder', path: value, newName, quick, lazy: true })) setOpening(false)
         return
       }
       const p = kind === 'disk' ? await fs.selectDisk(value) : await fs.privateProject(value)
@@ -505,7 +615,16 @@ export function useDesk(pane: Pane) {
       setOpening(false)
     }
   }
+  function clearCurrentProject() {
+    const current = currentProject.current
+    if (native && connected && current?.path) send({ type: 'closeProject', scope: current.path })
+    resetAccess()
+    setAccessId('')
+    clearWindow()
+    currentProject.current = undefined
+  }
   function removeProject(p: Project) {
+    if (p.id === selected && (busy || opening || queue.length)) return notify('请先完成当前项目的任务')
     ensure(
       '从列表移除项目？',
       p.name + ' 的磁盘文件不会删除。已有对话仍保留在此浏览器。',
@@ -515,7 +634,7 @@ export function useDesk(pane: Pane) {
         setProjects((old) => old.filter((x) => x.id !== p.id))
         if (selected === p.id) {
           setSelected('')
-          currentProject.current = undefined
+          clearCurrentProject()
           setTree({})
           setShowFiles(false)
           setActive('')
@@ -546,7 +665,7 @@ export function useDesk(pane: Pane) {
       return
     }
     if (!p) {
-      currentProject.current = undefined
+      clearCurrentProject()
       setSelected('')
       setAuthorized(false)
       setTree({})
@@ -565,6 +684,7 @@ export function useDesk(pane: Pane) {
         history.current = history.current.filter((x) => x.id !== c.id)
         setChats(history.current)
         void remove('chats', c.id)
+        forgetGenerated(c.id)
         void removeSources(c.id).catch(() => notify('未能清理附件，可在设置中重试'))
         if (c.id === active) setActive('')
       },
@@ -679,6 +799,113 @@ export function useDesk(pane: Pane) {
       preparingNow.current = false
     }
   }
+  async function editGenerated(id: string) {
+    try {
+      const f = await generatedFile(id)
+      if (!imageAvailable || picked.length || windowPick || files.some((x) => x.kind !== 'image'))
+        return notify('请先连接支持 ImageGen 的主机，并移除其他插件和非图片附件')
+      await attach([f])
+      chooseImage(true)
+    } catch (e) {
+      notify(cleanError(e))
+    }
+  }
+  function pendingSave() {
+    return pendingImageWrite.current
+  }
+  async function saveGenerated(img: Generated, auto = false) {
+    const p = currentProject.current
+    if (!p || (!p.folder && !p.path)) throw Error('请打开当前设备的项目，或直接下载原图')
+    const allowed = () =>
+      currentProject.current?.id === p.id &&
+      (!auto || (!stopping.current && (native ? trusted : matchesGrant(p))))
+    if (p.folder) await savePng(p.folder, img, allowed)
+    else if (native && p.path) {
+      if (pendingSave()) throw Error('请等待上一张图片保存完成')
+      const file = await generatedFile(img.id)
+      if (pendingSave()) throw Error('请等待上一张图片保存完成')
+      if (
+        !allowed() ||
+        file.name !== img.name ||
+        file.type !== 'image/png' ||
+        file.size > 32 * 1024 * 1024
+      )
+        throw Error('无法保存当前图片')
+      const id = crypto.randomUUID()
+      const size = 768 * 1024
+      const total = Math.ceil(file.size / size)
+      const receipt = new Promise<string>((ok) => {
+        const timer = window.setTimeout(() => finish('等待本机保存超时，请检查项目目录'), 24000)
+        function finish(reason = '') {
+          clearTimeout(timer)
+          if (pendingImageWrite.current?.id === id) pendingImageWrite.current = undefined
+          ok(reason)
+        }
+        pendingImageWrite.current = { id, finish }
+      })
+      try {
+        for (let part = 0; part < total; part++) {
+          const data = await new Promise<string>((ok, fail) => {
+            const r = new FileReader()
+            r.onload = () => ok(String(r.result).split(',')[1])
+            r.onerror = () => fail(Error('读取原图失败'))
+            r.readAsDataURL(file.slice(part * size, (part + 1) * size))
+          })
+          if (
+            !allowed() ||
+            pendingImageWrite.current?.id !== id ||
+            !send({ type: 'saveImage', id, scope: p.path, part, total, name: img.name, data, auto })
+          )
+            throw Error('图片保存已取消，请查看项目目录')
+        }
+        const reason = await receipt
+        if (reason) throw Error(reason)
+      } finally {
+        if (pendingSave()?.id === id) pendingSave()?.finish()
+      }
+    } else throw Error('当前项目不可用')
+    void list()
+  }
+  async function receiveImage(m: Wire) {
+    const active = receiver.current
+    if (
+      !active ||
+      !currentRun.current ||
+      m.run !== currentRun.current ||
+      stopping.current ||
+      !activeRun.current
+    )
+      return
+    const valid = () => active === receiver.current && m.run === currentRun.current && !stopping.current
+    const ack = (ok: boolean) => {
+      if (valid()) send({ type: 'imageAck', id: m.id, run: m.run, ok })
+    }
+    try {
+      const img = await active.accept(m)
+      if (!valid()) return
+      setBusyText('正在接收原图 · ' + (m.part + 1) + ' / ' + m.total)
+      if (img) {
+        const p = currentProject.current
+        if (p && (native ? trusted : matchesGrant(p))) {
+          try {
+            await saveGenerated(img, true)
+            img.path = img.name
+          } catch (e) {
+            notify('原图已收到，项目保存失败。' + cleanError(e))
+          }
+        }
+        if (!valid()) return
+        append({ role: 'assistant', text: '已生成图片', generated: img }, active.chat)
+        setBusyText('原图已收到')
+      }
+      ack(true)
+    } catch (e) {
+      if (valid()) {
+        append({ role: 'event', text: cleanError(e) })
+        ack(false)
+      }
+    }
+  }
   async function viewAttachment(id: string) {
     try {
       const source = await getSource(id)
@@ -694,6 +921,7 @@ export function useDesk(pane: Pane) {
       '已保存的附件副本会被删除。对话文字和磁盘上的原文件保留。',
       '清空副本',
       () => {
+        forgetGenerated()
         void clearSources()
           .then(() => notify('已清空本地附件副本'))
           .catch(() => notify('清理失败，请检查浏览器存储'))
@@ -751,11 +979,47 @@ export function useDesk(pane: Pane) {
       send({ type: 'extensions' })
     }
   }
+  async function applyWebChange(
+    p: Project,
+    proposal: NonNullable<Approval['proposal']>,
+    automatic: boolean,
+  ) {
+    const run = activeRun.current
+    const key = currentRun.current
+    const socket = channel.socket
+    const valid = () =>
+      !!run &&
+      activeRun.current === run &&
+      key === currentRun.current &&
+      !stopping.current &&
+      currentProject.current?.folder === p.folder &&
+      socket === channel.socket &&
+      socket?.readyState === 1 &&
+      (!automatic || matchesGrant(p))
+    if (!p.folder || !valid()) throw Error('项目或授权已变更')
+    await fs.commit(p.folder, proposal, valid)
+    if (!valid()) throw Error('请检查项目实际结果，任务已停止')
+    const diff = proposal.folder
+      ? ''
+      : createPatch(proposal.path, proposal.previous || '', proposal.next).slice(0, 50000)
+    append(
+      {
+        role: 'activity',
+        text: (automatic ? '完全访问 · 已应用 ' : '已应用 ') + proposal.path,
+        changes: [{ path: proposal.path, diff, folder: !!proposal.folder }],
+      },
+      run,
+    )
+    void list()
+    return '已在用户设备写入并核实 ' + proposal.path
+  }
   async function handleFile(m: Wire) {
     const p = currentProject.current
     const run = activeRun.current
+    const key = currentRun.current
     const answer = (ok: boolean, text: string) => {
-      if (run && activeRun.current === run) send({ type: 'answer', id: m.id, text, ok })
+      if (run && activeRun.current === run && key === currentRun.current && !stopping.current)
+        send({ type: 'answer', id: m.id, text, ok })
     }
     try {
       const args = typeof m.args === 'string' ? JSON.parse(m.args) : m.args
@@ -770,7 +1034,18 @@ export function useDesk(pane: Pane) {
       if (['write_file', 'replace_text', 'make_folder'].includes(m.tool)) {
         if (history.current.find((x) => x.id === run)?.mode !== 'agent') throw Error('当前模式为只读')
         const proposal = await fs.prepare(p.folder, m.tool, args)
-        if (run !== activeRun.current) return
+        if (
+          run !== activeRun.current ||
+          key !== currentRun.current ||
+          stopping.current ||
+          currentProject.current?.folder !== p.folder
+        )
+          return
+        if (matchesGrant(p)) {
+          setBusyText('自动应用 ' + proposal.path)
+          answer(true, await applyWebChange(p, proposal, true))
+          return
+        }
         setApproval({ id: m.id, kind: 'file', proposal })
         setBusyText('等待确认更改')
         return true
@@ -810,41 +1085,75 @@ export function useDesk(pane: Pane) {
       setBusyText('等待你的确认')
     }
   }
-  async function answer(ok: boolean, answers?: Record<string, { answers: string[] }>) {
+  function acceptAndTrust() {
+    if (
+      !approval ||
+      !connected ||
+      !busy ||
+      !project ||
+      !activeRun.current ||
+      stopping.current ||
+      history.current.find((x) => x.id === activeRun.current)?.mode !== 'agent'
+    )
+      return
+    if (!native && approval.proposal && enableWebAccess(project)) {
+      void answer(true, undefined, true)
+    } else if (
+      role === 'client' &&
+      native &&
+      project.path &&
+      accessId &&
+      ['approval', 'localFile'].includes(approval.kind)
+    ) {
+      send({
+        type: 'projectAccess',
+        scope: project.path,
+        id: accessId,
+        pending: approval.id,
+        enable: true,
+      })
+    }
+  }
+  async function answer(
+    ok: boolean,
+    answers?: Record<string, { answers: string[] }>,
+    automatic = false,
+  ) {
     if (!approval || !busy) return
     const { id, proposal } = approval
+    const key = currentRun.current
     setApproval(undefined)
     let text = ok ? '用户已同意' : '用户拒绝了此操作。请不要重复请求。'
     if (ok && proposal && !native) {
       try {
         if (!currentProject.current?.folder) throw Error('项目已断开')
-        await fs.commit(currentProject.current.folder, proposal)
-        text = '已在用户设备写入并核实 ' + proposal.path
-        const diff = proposal.folder
-          ? ''
-          : createPatch(proposal.path, proposal.previous || '', proposal.next).slice(0, 50000)
-        append({
-          role: 'activity',
-          text: '已应用 ' + proposal.path,
-          changes: [{ path: proposal.path, diff, folder: !!proposal.folder }],
-        })
-        void list()
+        text = await applyWebChange(currentProject.current, proposal, automatic)
       } catch (e) {
         ok = false
         text = cleanError(e)
         notify(text)
       }
     }
+    if (key !== currentRun.current || !activeRun.current || stopping.current) return
     if (activeRun.current) send({ type: 'answer', id, ok, text, answers: answers || {} })
     setBusyText('正在处理')
     processing.current = false
     void requestNext()
   }
-  const canSteer = !!runKey && parallel && busy && !files.length && !picked.length && !steering
+  const canSteer =
+    !imageRequested &&
+    !receiver.current &&
+    !!runKey &&
+    parallel &&
+    busy &&
+    !files.length &&
+    !picked.length &&
+    !steering
   function compose(): Draft {
     return {
       id: crypto.randomUUID(),
       draft: draft.trim(),
+      image: imageRequested,
       files,
       mode,
       picked,
@@ -875,6 +1184,7 @@ export function useDesk(pane: Pane) {
       return notify('请先处理当前输入框内容')
     setQueue((old) => old.filter((q) => q.id !== item.id))
     setDraft(item.draft)
+    setImageChoice(item.image)
     setFiles(item.files)
     setMode(item.mode)
     setPicked(item.picked)
@@ -961,7 +1271,10 @@ export function useDesk(pane: Pane) {
       }
     }
   }
-  async function submitNow({ draft, files, mode, picked, model, effort }: Draft, fromQueue: boolean) {
+  async function submitNow(
+    { draft, files, mode, picked, model, effort, image }: Draft,
+    fromQueue: boolean,
+  ) {
     if (busy || activeRun.current || (!fromQueue && preparingNow.current)) return
     if (windowBusy) {
       notify('请等待窗口列表加载完毕')
@@ -974,6 +1287,12 @@ export function useDesk(pane: Pane) {
       } else notify('操作窗口需要执行模式。也可以移除选择的窗口。')
       return
     }
+    if (image && !model?.imageGeneration)
+      return notify('当前主机没有确认 ImageGen 支持。请更新主机，或关闭生图标签继续普通对话')
+    if (image && (picked.length || (!fromQueue && windowPick) || files.some((f) => f.kind !== 'image')))
+      return notify('ImageGen 仅接收描述和参考图片，请移除插件、窗口和其他附件')
+    if (image && !draft.replace(/^\/(?:image|imagegen|生图)(?:\s|$)/i, '').trim())
+      return notify('请描述要生成的图片或要做的修改')
     const prompt = draft.trim() || (files.length ? '请分析这些附件。' : '')
     if (!prompt) {
       composer.current?.focus()
@@ -983,7 +1302,7 @@ export function useDesk(pane: Pane) {
       modal('connect')
       return
     }
-    if (native && !project) {
+    if (native && !project && !image) {
       modal('project')
       return
     }
@@ -1085,6 +1404,7 @@ export function useDesk(pane: Pane) {
     }))
     lastSnapshot.current = 0
     activeRun.current = c.id
+    receiver.current = image ? new ImageReceiver(c.id, remember) : undefined
     lastEvent.current = Date.now()
     lastProbe.current = 0
     setPhase('')
@@ -1098,6 +1418,7 @@ export function useDesk(pane: Pane) {
     processing.current = false
     const task = {
       chat: c.id,
+      image,
       prompt,
       context,
       memory: [project?.memory, recall].filter(Boolean).join('\n\n').slice(0, 11000),
@@ -1160,6 +1481,40 @@ export function useDesk(pane: Pane) {
       lastEvent.current = Date.now()
       setPhase('')
     }
+    if (__HOST_UI__ && native && channel.owner) {
+      switch (m.type) {
+        case 'notice':
+          notify(m.name + ' · ' + m.action)
+          if (m.action === '申请配对' && !activeRun.current) modal('admin')
+          return
+        case 'showInvite':
+          if (openAdmin) inviteBoot.current = true
+          return
+        case 'admin':
+          if (!native || !channel.owner) break
+          setAdmin(m as AdminInfo)
+          setInvite((old) => (old?.expires === m.codeExpiry ? old : undefined))
+          if (inviteBoot.current && m.plan && ['online', 'fixed'].includes(m.network)) {
+            inviteBoot.current = false
+            if (!m.codeExpiry) adminOp('newCode', { days: 90, minutes: 60 })
+          }
+          if (role === 'owner' && m.problem && !m.plan) {
+            setReason(m.problem)
+            setStatus('offline')
+          } else if (role === 'owner' && m.plan && status === 'offline') send({ type: 'retry' })
+          return
+        case 'invitation':
+          if (!native || !channel.owner) break
+          setInvite(m as Invite)
+          return
+        case 'skillCatalog':
+          if (native && channel.owner) setCatalog(m.entries)
+          return
+        case 'skillPreview':
+          if (native && channel.owner) setSkillPreview({ id: m.id, text: m.text })
+          return
+      }
+    }
     switch (m.type) {
       case 'transport':
         if (m.state === 'restored') {
@@ -1183,6 +1538,9 @@ export function useDesk(pane: Pane) {
         lastEvent.current = Date.now()
         setRecovery('')
         const labels: Record<string, string> = {
+          imageStarting: '正在核实 ImageGen 的主机权限',
+          imageGenerating: 'ImageGen 正在绘制图片',
+          imageReceiving: '正在接收图片，请不要关闭此窗口',
           starting: '主机已接收，正在准备模型',
           tool: approval ? '正在等待你确认' : '主机在线，正在等待本机操作结果',
           command: '本机命令仍在运行，正在等待输出',
@@ -1222,11 +1580,12 @@ export function useDesk(pane: Pane) {
         setStatus('connecting')
         break
       case 'localReady':
-        setRole(m.role)
+        if (!__HOST_UI__ && m.role !== 'client') return
+        setRole(__HOST_UI__ ? m.role : 'client')
         setProjectsRoot(m.projectsRoot || '')
-        setParallel(m.role === 'owner')
+        setParallel(__HOST_UI__ && m.role === 'owner')
         setHasWindows(native && m.role === 'client' && m.windows === true)
-        if (m.role === 'owner') {
+        if (__HOST_UI__ && m.role === 'owner') {
           if (openAdmin) modal('admin')
           setDevice({ id: 'owner', name: '主机', until: 0 })
           setStatus('connecting')
@@ -1306,7 +1665,7 @@ export function useDesk(pane: Pane) {
       case 'retrying':
         setRecovery('')
         availableSkills([])
-        setTrusted(false)
+        resetAccess()
         setAccessId('')
         clearWindow()
         final('连接中断，任务不会自动重跑。重新连接后可继续对话。')
@@ -1328,38 +1687,31 @@ export function useDesk(pane: Pane) {
           setBusyText('加密传输中 · 剩余 ' + Math.ceil(m.remaining / 1024) + ' KB')
         }
         break
-      case 'notice':
-        notify(m.name + ' · ' + m.action)
-        if (m.action === '申请配对' && !activeRun.current) modal('admin')
-        break
-      case 'showInvite':
-        if (openAdmin) inviteBoot.current = true
-        break
-      case 'admin':
-        if (!native || !channel.owner) break
-        setAdmin(m as AdminInfo)
-        setInvite((old) => (old?.expires === m.codeExpiry ? old : undefined))
-        if (inviteBoot.current && m.plan && ['online', 'fixed'].includes(m.network)) {
-          inviteBoot.current = false
-          if (!m.codeExpiry) adminOp('newCode', { days: 90, minutes: 60 })
-        }
-        if (role === 'owner' && m.problem && !m.plan) {
-          setReason(m.problem)
-          setStatus('offline')
-        } else if (role === 'owner' && m.plan && status === 'offline') send({ type: 'retry' })
-        break
-      case 'invitation':
-        if (!native || !channel.owner) break
-        setInvite(m as Invite)
-        break
       case 'projectAccess':
         if (role === 'client' && native && m.scope === currentProject.current?.path) {
           setAccessId(m.id)
           setTrusted(!!m.enabled)
+          if (m.enabled && Array.isArray(m.handled) && m.handled.length) {
+            waiting.current = waiting.current.filter((x) => !m.handled.includes(x.id))
+            if (approval && m.handled.includes(approval.id)) {
+              setApproval(undefined)
+              setBusyText('正在自动执行')
+              processing.current = false
+              void requestNext()
+            }
+          }
           notify(m.enabled ? '完全访问已开启 · 仅限本窗口和当前项目' : '已恢复逐项审批')
         }
         break
+      case 'folders':
+        if (native && m.id === browseId.current) {
+          window.clearTimeout(browseTimeout.current)
+          browseId.current = ''
+          setFolderList((last) => (m.error ? { ...last, loading: false, error: m.error } : m))
+        }
+        break
       case 'folder': {
+        exitBrowse()
         setTrusted(false)
         setAccessId(m.access || '')
         setExtensions([])
@@ -1420,12 +1772,6 @@ export function useDesk(pane: Pane) {
         setPreview({ path: m.path, text: m.text, diff: m.diff, folder: m.folder, canOpen: m.canOpen })
         modal('preview')
         break
-      case 'skillCatalog':
-        if (native && channel.owner) setCatalog(m.entries)
-        break
-      case 'skillPreview':
-        if (native && channel.owner) setSkillPreview({ id: m.id, text: m.text })
-        break
       case 'portable':
         if (!channel.owner) availableSkills(m.entries)
         break
@@ -1444,11 +1790,21 @@ export function useDesk(pane: Pane) {
           notify('已补充到当前任务')
         }
         break
+      case 'imageChunk':
+        if (receiver.current && m.run === currentRun.current) {
+          lastEvent.current = Date.now()
+          setPhase('')
+          void receiveImage(m)
+        }
+        break
+      case 'imageSaved':
+        if (native && pendingImageWrite.current?.id === m.id) pendingImageWrite.current?.finish(m.error)
+        break
       case 'started':
         if (!activeRun.current) break
         currentRun.current = m.run || ''
         setRunKey(m.run || '')
-        setBusyText('思考中')
+        setBusyText(receiver.current ? '准备 ImageGen' : '思考中')
         break
       case 'activity':
         setBusyText(m.label)
@@ -1653,7 +2009,7 @@ export function useDesk(pane: Pane) {
     )
       return
     restoring.current = true
-    if (openAdmin && role === 'owner' && !pane.tab.initial) return
+    if (__HOST_UI__ && openAdmin && role === 'owner' && !pane.tab.initial) return
     const last = pane.tab.initial?.project || projects.find((x) => x.id === localGet('lastProject', ''))
     if (last?.kind === 'native' && last.path) void chooseProject(last, pane.tab.initial?.chat?.id)
   }, [native, loaded, connected, role, projects, busy, opening])
@@ -1800,7 +2156,9 @@ export function useDesk(pane: Pane) {
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
   })
+  const administration = { admin, adminOp, invite, pendingCount, catalog, skillPreview, setSkillPreview }
   return {
+    ...(__HOST_UI__ ? administration : ({} as typeof administration)),
     preparing,
     preparingInfo,
     attachment,
@@ -1813,8 +2171,6 @@ export function useDesk(pane: Pane) {
     role,
     native,
     env,
-    admin,
-    adminOp,
     device,
     connection,
     setConnection,
@@ -1824,8 +2180,6 @@ export function useDesk(pane: Pane) {
     reason,
     joinPhase,
     connected,
-    invite,
-    pendingCount,
     notify,
     toast,
     dialog,
@@ -1843,9 +2197,6 @@ export function useDesk(pane: Pane) {
     extensions,
     skills,
     portable,
-    catalog,
-    skillPreview,
-    setSkillPreview,
     attach,
     importSkill,
     forgetSkill,
@@ -1857,7 +2208,8 @@ export function useDesk(pane: Pane) {
     trusted,
     changeAccess,
     parallel,
-    canTrust: !!accessId && native && role === 'client' && connected && !!project,
+    canTrust: connected && !!project && (native ? !!accessId && role === 'client' : !!project.folder),
+    acceptAndTrust,
     windowBusy,
     windowError,
     windowPick,
@@ -1898,6 +2250,9 @@ export function useDesk(pane: Pane) {
     preview,
     chooseProject,
     openFolder,
+    browseFolders,
+    exitBrowse,
+    folderList,
     removeProject,
     authorized,
     composer,
@@ -1916,6 +2271,11 @@ export function useDesk(pane: Pane) {
     setPaused,
     steering,
     canSteer,
+    imageAvailable,
+    imageRequested,
+    chooseImage,
+    editGenerated,
+    saveGenerated,
     editQueued,
     removeQueued,
     earlier,

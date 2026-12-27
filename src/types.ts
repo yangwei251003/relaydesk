@@ -8,6 +8,7 @@ export type Model = {
   effort: string
   default: boolean
   images: boolean
+  imageGeneration?: boolean
 }
 export type Device = {
   id: string
@@ -78,6 +79,7 @@ export type Project = {
 }
 export type Change = { path: string; diff: string; folder?: boolean }
 export type Message = {
+  generated?: import('./generated').Generated
   steer?: boolean
   role: 'user' | 'assistant' | 'activity' | 'event'
   text: string

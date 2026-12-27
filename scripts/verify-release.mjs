@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync, statSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { unzipSync } from 'fflate'
+import { rtcFiles } from './rtc-bundle.mjs'
+import { verifyClientFiles } from './client-files.mjs'
 import { createHash } from 'node:crypto'
 
 const badPath =
@@ -35,14 +37,20 @@ function check(path, bytes) {
 const paths = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean)
 if (!paths.length) throw Error('Stage the reviewed sources first')
 for (const path of paths) {
-  if (path.startsWith('dist/') || path.startsWith('node_modules/') || path.startsWith('release/'))
+  if (
+    path.startsWith('dist-client/') ||
+    path.startsWith('dist/') ||
+    path.startsWith('node_modules/') ||
+    path.startsWith('release/')
+  )
     throw Error('Source tree contains build products')
   check(path, execFileSync('git', ['show', ':' + path], { maxBuffer: 12 * 1024 * 1024 }))
 }
-for (const file of readdirSync('dist', { recursive: true })) {
-  const path = join('dist', file)
-  if (statSync(path).isFile()) check(path, readFileSync(path))
-}
+for (const dir of ['dist', 'dist-client'])
+  for (const file of readdirSync(dir, { recursive: true })) {
+    const path = join(dir, file)
+    if (statSync(path).isFile()) check(path, readFileSync(path))
+  }
 for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
   const path = 'release/' + name + '.zip'
   if (process.argv.includes('--source')) continue
@@ -53,10 +61,29 @@ for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
   )
     throw Error('Archive checksum mismatch')
   const entries = unzipSync(archive)
+  verifyClientFiles(name, entries)
   for (const [p, bytes] of Object.entries(entries)) {
     if (!p.startsWith(name + '/')) throw Error('Unexpected archive root')
     check(p, bytes)
     const rel = p.slice(name.length + 1)
+    const common = ['LICENSE', 'THIRD-PARTY-NOTICES.txt', '使用说明.txt', 'runtime/client-only']
+    const platform =
+      name === 'Relaydesk-Windows-x64'
+        ? ['副机工作台.exe', 'runtime/node.exe', 'runtime/LICENSE.txt']
+        : ['client.sh', '副机工作台.command']
+    if (
+      !/^(?:server|shared|scripts|dist)\//.test(rel) &&
+      !common.includes(rel) &&
+      !platform.includes(rel)
+    ) {
+      if (Object.hasOwn(rtcFiles, rel)) {
+        if (!Buffer.from(rtcFiles[rel]).equals(bytes)) throw Error('Stale RTC file ' + rel)
+      } else if (
+        !/^node_modules\/(?:fflate|tweetnacl|ws)\//.test(rel) ||
+        !readFileSync(rel).equals(bytes)
+      )
+        throw Error('Unlisted public package file ' + rel)
+    }
     if (
       /^(?:主机工作台\.exe|runtime\/RelaydeskTray\.exe|scripts\/setup-codex\.mjs|owner\.sh|.*\.cmd)$/i.test(
         rel,
@@ -73,8 +100,6 @@ for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
       if (name !== 'Relaydesk-Windows-x64' || !original || !readFileSync(original).equals(bytes))
         throw Error('Unknown or stale executable')
     }
-    if (/^(dist|server|shared|scripts)\//.test(rel) && !readFileSync(rel).equals(bytes))
-      throw Error('Stale release file ' + rel)
   }
   if (
     Buffer.from(entries[name + '/runtime/client-only'] || [])

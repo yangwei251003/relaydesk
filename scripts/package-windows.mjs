@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { zipSync } from 'fflate'
 import './notices.mjs'
+import { clientFiles } from './client-files.mjs'
 import { rtcFiles } from './rtc-bundle.mjs'
 
 if (process.platform !== 'win32' || process.arch !== 'x64')
@@ -36,17 +37,15 @@ function add(file, bytes) {
 for (const file of [
   'LICENSE',
   'THIRD-PARTY-NOTICES.txt',
-  'scripts/launch.mjs',
-  ...(isHost ? ['scripts/setup-codex.mjs'] : []),
+  ...(isHost ? ['scripts/launch.mjs', 'scripts/launch-ui.mjs', 'scripts/setup-codex.mjs'] : []),
 ])
   add(file, readFileSync(file))
+if (!isHost) for (const [path, bytes] of clientFiles()) add(path, bytes)
 for (const dir of [
-  'server',
-  'shared',
+  ...(isHost ? ['server', 'shared', 'dist', 'dist-client'] : []),
   'node_modules/fflate',
   'node_modules/tweetnacl',
   'node_modules/ws',
-  'dist',
 ]) {
   for (const file of readdirSync(dir, { recursive: true })) {
     const path = join(dir, file)
@@ -101,8 +100,9 @@ const guide = isHost
       '5. 模型所需内容和工具结果通过主机提交给模型。副机本地保留对话及项目记忆。',
       '6. 运行中按 Enter 排队，点「立即补充」追加本轮要求。长时间无输出请点「检查进度」，避免重复发送。',
       '7. 接通电源且有任务运行时临时请求系统保持唤醒。手动休眠和合盖仍由系统处理。',
+      '8. 在加号菜单中点击 ImageGen 生成图片。开启完全访问后，原图会自动保存到当前项目。',
       '升级时先从旧版设置关闭本机服务，再双击新版副机工作台。不要清除浏览器数据或配对目录。',
-      '本包不含主机启动器、账号登录、主机地址或管理权限。主机必须运行并保持联网。',
+      '本包仅含副机程序，不含管理台、主机服务、账号凭据、主机地址或授权码。主机必须运行并保持联网。',
     ]
 add(
   '使用说明.txt',

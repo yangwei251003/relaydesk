@@ -4,9 +4,9 @@ import { spawn, execFile } from 'node:child_process'
 import { watch, openSync, readFileSync, closeSync, fstatSync, constants } from 'node:fs'
 import { dirname, join, extname } from 'node:path'
 import { safePath, safeComponent } from './workspace.mjs'
-import { psBinary } from './codex.mjs'
+import { psBinary } from './environment.mjs'
 import { commandEnv } from './commands.mjs'
-import { guard, DeskError } from './security.mjs'
+import { guard, DeskError } from './guards.mjs'
 
 const documentTypes = new Set(
   '.png .jpg .jpeg .gif .webp .bmp .pdf .docx .xlsx .pptx .odt .ods .odp .rtf .txt .mp4 .wav .mp3 .mov .m4a .webm'.split(

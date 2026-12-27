@@ -15,6 +15,7 @@ import {
   ArrowDown,
 } from 'lucide-react'
 import { CopyButton, FileIcon, Modal, Logo, spin } from './visual'
+import { GeneratedImage } from './GeneratedImage'
 import type { Message } from './types'
 import type { Desk } from './useDesk'
 
@@ -33,6 +34,8 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 export function Patch({ diff }: { diff: string }) {
+  // File name is already shown in Unicode in the change card.
+  if (diff.startsWith('Index: ') && diff.includes('\n@@ ')) diff = diff.slice(diff.indexOf('\n@@ ') + 1)
   return (
     <pre className="patch">
       {diff
@@ -73,6 +76,7 @@ function LocalResult({ d, path, compact = false }: { d: Desk; path: string; comp
   )
 }
 function Bubble({ item, open, d }: { item: Message; open: (id: string) => void; d: Desk }) {
+  if (item.generated) return <GeneratedImage key={item.generated.id} img={item.generated} d={d} />
   if (item.role === 'user')
     return (
       <div className="user-block">
@@ -334,6 +338,8 @@ export function ApprovalDialog({ d }: { d: Desk }) {
     setSending(true)
     void d.answer(ok, ok ? answers : {})
   }
+  const canEnable =
+    d.canTrust && !d.trusted && d.chat?.mode === 'agent' && (p || (d.native && a.kind === 'approval'))
   const missing = a.questions?.some((q) => q.required && !answers[q.id]?.answers[0]?.trim())
   const diff = p && !p.folder ? createPatch(p.path, p.previous || '', p.next) : ''
   return (
@@ -379,7 +385,7 @@ export function ApprovalDialog({ d }: { d: Desk }) {
             <pre className="text-preview">{a.command || '文件写入申请'}</pre>
             {a.cwd && <p className="hint">运行目录 {a.cwd}</p>}
             {a.network && <p>访问地址 {a.network}</p>}
-            <p className="warning">仅在确认来源、命令和影响后允许。授权仅对这一次操作有效。</p>
+            <p className="warning">仅允许你信任的命令和操作。选择「允许一次」只对当前操作有效。</p>
           </>
         ) : a.kind === 'network' ? (
           <>
@@ -425,11 +431,25 @@ export function ApprovalDialog({ d }: { d: Desk }) {
             ))}
           </>
         )}
+        {canEnable && (
+          <p className="hint trust-hint">
+            {d.native
+              ? '完全访问会自动运行后续代码、命令和选中的插件，程序可能联网并访问项目外文件。'
+              : '完全访问会自动应用此项目后续的文件和代码修改。'}
+            仅限本窗口，切换项目或断开后失效。
+          </p>
+        )}
       </div>
-      <footer className="actions">
+      <footer className="actions" style={{ flexWrap: 'wrap' }}>
         <button className="secondary" onClick={() => submit(false)}>
           拒绝
         </button>
+        {canEnable && (
+          <button className="secondary" disabled={sending} onClick={d.acceptAndTrust}>
+            <ShieldCheck size={16} />
+            允许并开启完全访问
+          </button>
+        )}
         <button className="primary" disabled={sending || missing} onClick={() => submit(true)}>
           <ShieldCheck size={16} />
           {p
