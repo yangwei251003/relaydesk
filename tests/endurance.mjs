@@ -1,9 +1,11 @@
-// Wall-clock soak of the real Hub, task runner, authenticated session and
-// transport recovery. No network, Codex process, project or stored grant.
+// By default this uses wall time. --virtual advances only the current Node
+// process's test clock and injects extra loss and latency in the memory relay.
+// Neither mode uses a real network, Codex process, project or stored grant.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
+import { mock } from 'node:test'
+import { setImmediate as yieldLoop, setTimeout as sleep } from 'node:timers/promises'
 import nacl from 'tweetnacl'
 import { b64, connectRelay, serveRelay } from '../shared/relay.mjs'
 import { Hub } from '../server/hub.mjs'
@@ -12,13 +14,33 @@ import { deviceAuth } from '../server/native.mjs'
 import { FakeRpc } from './fixture.mjs'
 
 const seconds = Number(process.argv[2] || 120)
+const virtual = process.argv[3] === '--virtual'
+assert(process.argv.length <= 3 || (virtual && process.argv.length === 4), 'unexpected arguments')
 assert(
   Number.isSafeInteger(seconds) && seconds >= 30 && seconds <= 31 * 86400,
   'expected seconds from 30 to 2678400',
 )
+if (virtual) {
+  mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() })
+}
+const delay = virtual
+  ? async (ms) => {
+      // Advance in small steps so request, response and retry handlers run
+      // between Hub ticks. Give promise callbacks a turn on every step.
+      while (ms > 0) {
+        const step = Math.min(100, ms)
+        mock.timers.tick(step)
+        ms -= step
+        await Promise.resolve()
+      }
+    }
+  : sleep
 process.env.RELAYDESK_DIRECT = 'off'
 const wires = new Set()
 let sent = 0
+let dropped = 0
+let delayed = 0
+let duplicated = 0
 class MemorySocket {
   readyState = 1
   bufferedAmount = 0
@@ -39,8 +61,17 @@ class MemorySocket {
         const deliver = () => {
           if (w.readyState === 1) w.onmessage({ data: raw })
         }
-        setTimeout(deliver, 9)
-        if (sent % 13 === 0) setTimeout(deliver, 22)
+        if (virtual && sent % 113 === 0) {
+          dropped++
+          continue
+        }
+        const lag = virtual && sent % 71 === 0
+        if (lag) delayed++
+        setTimeout(deliver, lag ? 1400 : 9)
+        if (sent % 13 === 0) {
+          duplicated++
+          setTimeout(deliver, 22)
+        }
       }
     }
   }
@@ -87,9 +118,13 @@ const until = async (f) => {
 const elapsed = () => Math.floor((Date.now() - origin) / 1000)
 const report = (status) =>
   console.log(
-    new Date().toISOString(),
+    virtual ? 'virtual+' + elapsed() + 's' : new Date().toISOString(),
     status,
     JSON.stringify({
+      clock: virtual ? 'virtual' : 'wall',
+      dropped,
+      delayed,
+      duplicated,
       seconds: elapsed(),
       recoveries,
       progress,
@@ -150,9 +185,15 @@ try {
   const original = peer.runner.run
   origin = Date.now()
   let nextDrop = 3,
+    nextYield = 300,
     nextReport = 0
   const interval = Math.max(9, Math.ceil(seconds / 900), Math.min(900, Math.floor(seconds / 4)))
   while (elapsed() < seconds) {
+    if (virtual && elapsed() >= nextYield) {
+      // Let Node finish deferred native cleanup during accelerated runs.
+      await yieldLoop()
+      nextYield += 300
+    }
     assert(
       !failure && peer.alive && peer.busy && client.session === session && peer.runner.run === original,
     )
@@ -172,7 +213,9 @@ try {
     }
     if (elapsed() >= nextReport) {
       report('RUNNING')
-      nextReport += Math.min(600, Math.max(10, Math.floor(seconds / 6)))
+      nextReport += virtual
+        ? Math.min(86400, Math.max(10, Math.floor(seconds / 6)))
+        : Math.min(600, Math.max(10, Math.floor(seconds / 6)))
     }
     await delay(
       Math.min(
@@ -190,6 +233,9 @@ try {
   assert.equal(complete, 'completed')
   assert.equal(completions, 1)
   assert.equal(connections, 1)
+  assert.equal(wires.size, 2)
+  assert.equal(client.reordered.size + peer.ws.reordered.size, 0)
+  assert.equal(client.session, session)
   assert.equal(client.receiptHeartbeat, true)
   if (seconds >= 600) {
     // Catch accidental reintroduction of redundant liveness traffic.
@@ -197,6 +243,10 @@ try {
   }
   assert.equal(model.counts.get('turn/start'), 1)
   assert.equal(model.counts.get('turn/steer'), recoveries)
+  if (virtual && seconds >= 3600) {
+    assert(dropped && delayed && duplicated)
+    assert.equal(recoveries, Math.ceil((seconds - 8) / interval))
+  }
   assert(progress > 0 && recoveries > 0 && db.getDevice(peer.id).turns === 1 && !peer.busy)
   report('PASS')
 } finally {
@@ -204,4 +254,5 @@ try {
   service?.close()
   hub.close()
   db.close()
+  if (virtual) mock.timers.reset()
 }
