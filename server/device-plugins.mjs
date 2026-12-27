@@ -283,7 +283,7 @@ function stdio({ plugin, name, args, cwd }, signal) {
       params: {
         protocolVersion: '2025-11-25',
         capabilities: {},
-        clientInfo: { name: 'relaydesk', version: '1.1.0' },
+        clientInfo: { name: 'relaydesk', version: '1.1.1' },
       },
     })
   })

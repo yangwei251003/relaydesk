@@ -26,6 +26,7 @@ import { send, errorFrame, listen } from './hub.mjs'
 import { createEntry, describeProject } from './project.mjs'
 import { status, gitDiff } from './git.mjs'
 import { connectRelay, parseLink } from '../shared/relay.mjs'
+import { RelaySocket } from './relay-socket.mjs'
 
 export function readDeviceKey(dir) {
   const path = join(dir, 'device.pem')
@@ -448,7 +449,7 @@ export class NativeSession {
     if (m.code && !this.resume) this.firstTry = { url: origin, name, code: m.code }
     if (!m.code && this.opts.saved?.()?.url === origin) this.resume = { url: origin, name }
     const remote = (this.remote = relay
-      ? connectRelay(relay, WebSocket)
+      ? connectRelay(relay, RelaySocket)
       : new WebSocket(origin.replace(/^http/, 'ws') + '/connect', {
           origin: 'http://127.0.0.1:' + this.opts.port,
           handshakeTimeout: 12000,

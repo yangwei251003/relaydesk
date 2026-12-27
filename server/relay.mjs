@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import nacl from 'tweetnacl'
-import { WebSocket } from 'ws'
+import { RelaySocket } from './relay-socket.mjs'
 import { b64, decodeAddress, serveRelay } from '../shared/relay.mjs'
 import { guard } from './security.mjs'
 
@@ -34,11 +34,13 @@ export class CloudLink {
   }
   state(status) {
     this.hub.tunnelState = status
-    this.hub.endpoint = status === 'online' ? this.cfg.url : this.local
+    // A temporary broker outage must never replace a valid QR with loopback.
+    this.hub.endpoint = status === 'local' ? this.local : this.cfg.url
     this.hub.broadcast()
   }
   stop() {
     this.enabled = false
+    this.delay = 1500
     for (const p of this.hub.connections)
       if (p.source === 'relay') this.hub.detach(p, '主机已关闭远程连接', true)
     clearTimeout(this.timer)
@@ -52,12 +54,13 @@ export class CloudLink {
       return
     }
     if (this.active) return
+    clearTimeout(this.timer)
     this.enabled = true
     this.state('starting')
     this.active = serveRelay(
       this.cfg.address,
       this.cfg.privateKey,
-      WebSocket,
+      RelaySocket,
       (socket) => this.hub.attach(socket, 'relay'),
       (ready) => {
         if (ready) {
@@ -70,7 +73,7 @@ export class CloudLink {
         this.state('failed')
         clearTimeout(this.timer)
         this.timer = setTimeout(() => this.toggle(true), this.delay)
-        this.delay = Math.min(this.delay * 2, 60000)
+        this.delay = Math.min(this.delay * 2, 15000)
       },
     )
   }

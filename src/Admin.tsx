@@ -218,17 +218,24 @@ export function Admin({ d }: { d: Desk }) {
                       ? a.standby
                         ? '低占用待机，配对时自动唤醒'
                         : '仅允许本人已配对的设备'
-                      : '打开外网入口后可跨网络配对'))}
+                      : cloud
+                        ? '正在自动重连，已有直连可继续使用'
+                        : '打开外网入口后可跨网络配对'))}
             </p>
           </div>
           <div className="stretch" />
+          {cloud && !online && (
+            <button className="secondary" onClick={() => d.adminOp('tunnel', { enable: false })}>
+              关闭外网
+            </button>
+          )}
           {a.network !== 'fixed' && (
             <button
               className="secondary"
               disabled={a.network === 'starting'}
               onClick={() => d.adminOp('tunnel', { enable: !online })}
             >
-              {a.network === 'starting' ? spin : online ? '关闭外网' : '开启外网'}
+              {a.network === 'starting' ? spin : online ? '关闭外网' : cloud ? '立即重试' : '开启外网'}
             </button>
           )}
         </section>
@@ -294,7 +301,11 @@ export function Admin({ d }: { d: Desk }) {
             {expanded && (
               <div className="issue">
                 {!online && (
-                  <div className="warning">当前链接只能在本机测试，请先开启外网再连接其他设备。</div>
+                  <div className="warning">
+                    {cloud
+                      ? '正在恢复中继连接。请等状态变为在线后再配对，无需重新生成未过期的邀请。'
+                      : '当前链接只能在本机测试，请先开启外网再连接其他设备。'}
+                  </div>
                 )}
                 {!inv ? (
                   <>
