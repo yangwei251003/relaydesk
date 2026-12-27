@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { createPatch } from 'diff'
@@ -53,10 +53,30 @@ export function Patch({ diff }: { diff: string }) {
     </pre>
   )
 }
-function Bubble({ item, open }: { item: Message; open: (id: string) => void }) {
+function LocalResult({ d, path, compact = false }: { d: Desk; path: string; compact?: boolean }) {
+  return (
+    <div className={'local-result' + (compact ? ' compact-actions' : '')}>
+      {!compact && (
+        <button title={path} onClick={() => d.showFile(path)}>
+          <FileIcon name={path} />
+          <span>{path}</span>
+        </button>
+      )}
+      <button onClick={() => d.showFile(path)}>预览</button>
+      {d.native && (
+        <>
+          <button onClick={() => d.openItem(path, 'open')}>打开文件</button>
+          <button onClick={() => d.openItem(path, 'reveal')}>打开所在文件夹</button>
+        </>
+      )}
+    </div>
+  )
+}
+function Bubble({ item, open, d }: { item: Message; open: (id: string) => void; d: Desk }) {
   if (item.role === 'user')
     return (
       <div className="user-block">
+        {item.steer && <small className="steer-note">已补充到运行中的任务</small>}
         {!!item.files?.length && (
           <div className="attachments">
             {item.files.map((f, i) =>
@@ -103,19 +123,41 @@ function Bubble({ item, open }: { item: Message; open: (id: string) => void }) {
           <pre>{item.command + '\n\n' + (item.output || '无输出')}</pre>
         </details>
       )
+    if (item.outputs)
+      return (
+        <div className="local-results">
+          <small>{item.text}</small>
+          {item.outputs.map((path) => (
+            <LocalResult d={d} key={path} path={path} />
+          ))}
+        </div>
+      )
     if (item.changes)
       return (
         <div className="task-changes">
-          {item.changes.map((f, i) => (
-            <details key={i}>
-              <summary>
-                <FileCheck size={15} />
+          {item.changes.map((f, i) =>
+            f.folder ? (
+              <div key={i} className="folder-output">
+                <FolderPlus size={16} />
                 <span>{f.path}</span>
-                <ChevronRight size={14} />
-              </summary>
-              {f.diff ? <Patch diff={f.diff} /> : <p>已应用更改</p>}
-            </details>
-          ))}
+                {d.native && d.project && d.role === 'client' && (
+                  <button onClick={() => d.openItem(f.path, 'open')}>打开文件夹</button>
+                )}
+              </div>
+            ) : (
+              <div key={i}>
+                <details>
+                  <summary>
+                    <FileCheck size={15} />
+                    <span>{f.path}</span>
+                    <ChevronRight size={14} />
+                  </summary>
+                  {f.diff ? <Patch diff={f.diff} /> : <p>已应用更改</p>}
+                </details>
+                {!!d.project && d.role !== 'owner' && <LocalResult d={d} path={f.path} compact />}
+              </div>
+            ),
+          )}
         </div>
       )
     if (item.steps)
@@ -152,6 +194,19 @@ function Bubble({ item, open }: { item: Message; open: (id: string) => void }) {
               <a href={href} target="_blank" rel="noreferrer noopener">
                 {children}
               </a>
+            ) : d.project && href && !/^(?:\/|#|[a-z]+:)/i.test(href) && !href.includes('..') ? (
+              <button
+                className="local-path"
+                onClick={() => {
+                  try {
+                    void d.showFile(decodeURIComponent(href.split('#')[0]).replace(/^\.\//, ''))
+                  } catch {
+                    d.notify('文件链接格式有误')
+                  }
+                }}
+              >
+                {children}
+              </button>
             ) : (
               <span>{children}</span>
             ),
@@ -187,6 +242,7 @@ function Duration({ start }: { start: number }) {
 }
 export function Conversation({ d }: { d: Desk }) {
   const ref = useRef<HTMLDivElement>(null)
+  const thread = useRef<HTMLDivElement>(null)
   const [down, setDown] = useState(false)
   const atEnd = useRef(true)
   const scroll = () => {
@@ -197,31 +253,57 @@ export function Conversation({ d }: { d: Desk }) {
       setDown(false)
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     scroll()
   }, [d.chat?.id])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (atEnd.current) scroll()
-  }, [d.chat?.messages, d.busy])
+  }, [d.chat?.messages, d.busy, d.phase, d.recovery, d.queue])
+  useLayoutEffect(() => {
+    // The composer, queue and delayed previews can all resize independently.
+    // Leave the user's reading position alone when they scroll up.
+    const el = ref.current
+    if (!el || !thread.current) return
+    const resize = new ResizeObserver(() => {
+      if (atEnd.current && el.clientHeight) el.scrollTop = el.scrollHeight
+    })
+    resize.observe(el)
+    resize.observe(thread.current)
+    return () => resize.disconnect()
+  }, [])
   return (
     <section
       className="conversation"
       ref={ref}
       onScroll={() => {
         const el = ref.current!
+        if (!el.clientHeight) return
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90
         setDown(!atEnd.current)
       }}
     >
-      <div className="thread">
+      <div className="thread" ref={thread}>
         {d.chat?.messages.map((m, i) => (
-          <Bubble key={i} item={m} open={d.viewAttachment} />
+          <Bubble key={i} item={m} open={d.viewAttachment} d={d} />
         ))}
         {d.busy && (
           <div className="activity thinking" aria-live="polite">
             <Logo size={18} />
             <span>{d.busyText}</span>
             <Duration start={d.clock} />
+            <button type="button" className="inspect-run" onClick={d.checkTask}>
+              检查进度
+            </button>
+          </div>
+        )}
+        {d.busy && (d.phase || d.recovery) && (
+          <div className="progress-hint" role="status">
+            {d.recovery || d.phase}
+          </div>
+        )}
+        {!d.busy && d.chat?.unconfirmed && (
+          <div className="progress-hint incomplete-turn" role="status">
+            上一轮未收到结束回执。请先检查原窗口、文件或终端输出。工作台不会自动重跑。
           </div>
         )}
         {!d.busy && !!d.chat?.usage && (
@@ -229,7 +311,12 @@ export function Conversation({ d }: { d: Desk }) {
         )}
       </div>
       {down && (
-        <button className="jump icon" title="滚动到底部" onClick={scroll}>
+        <button
+          className={d.busy ? 'jump icon follow-run' : 'jump icon'}
+          title="滚动到底部"
+          onClick={scroll}
+        >
+          {d.busy && (d.recovery ? '正在恢复连接' : '查看当前进度')}
           <ArrowDown size={16} />
         </button>
       )}

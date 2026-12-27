@@ -7,9 +7,12 @@ import { startHost } from './host.mjs'
 import { safeMessage } from './security.mjs'
 import { privateHome } from './private-home.mjs'
 import { notifyOwner } from './notify.mjs'
+import { ownerTray } from './owner-tray.mjs'
+import { taskPower } from './task-power.mjs'
 
 const base = fileURLToPath(new URL('..', import.meta.url))
 const mode = process.argv[2] || 'owner'
+if (mode === 'owner' && existsSync(join(base, 'runtime/client-only'))) throw Error('副机应用无主机权限')
 if (!['owner', 'client'].includes(mode)) throw Error('Use owner or client')
 const owner = mode === 'owner'
 const appBase = process.env.LOCALAPPDATA || join(homedir(), '.local/share')
@@ -31,7 +34,7 @@ if (!existsSync(join(dist, 'index.html'))) {
   console.error('请先运行 npm run build')
   process.exit(1)
 }
-let running
+let running, tray, power
 try {
   privateHome(dir)
   running = await startHost({
@@ -49,9 +52,27 @@ try {
       join(base, '.local', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'),
     log: (msg) => console.log(msg),
     onStop: () => {
+      tray?.close()
+      power?.close()
       if (running) setTimeout(() => process.exit(0), 3500).unref()
     },
   })
+  power = taskPower(
+    join(base, owner ? '主机工作台.exe' : '副机工作台.exe'),
+    () =>
+      [...running.sessions].some((s) => s.queued?.active || s.runner?.run) ||
+      (!!running.hub &&
+        [...running.hub.connections].some((p) => p.alive && p.authorized && (p.busy || p.uploading))),
+  )
+  if (owner && process.platform === 'win32') {
+    tray = ownerTray({
+      exe: join(base, 'runtime', 'RelaydeskTray.exe'),
+      open: () => launch(running.startFile),
+      refresh: () => void running.hub.warmup(),
+      getState: () => running.hub.snapshot(),
+    })
+    running.hub.statusChanged = () => tray?.update()
+  }
   console.log('Relaydesk ' + mode + ' · 仅监听本机回环地址。入口文件 ' + running.startFile)
   process.once('SIGINT', () => running.stop())
   process.once('SIGTERM', () => running.stop())

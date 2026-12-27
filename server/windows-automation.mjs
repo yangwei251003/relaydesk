@@ -1,0 +1,144 @@
+// UI Automation client. All input is data delivered over this helper's stdin.
+export const automationScript = String.raw`
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+function Return-Result([object[]]$Rows) {
+  $reply=@{ok=$true;rows=@($Rows)}
+  [Console]::WriteLine(($reply|ConvertTo-Json -Compress -Depth 6))
+  exit 0
+}
+function Stop-Request([string]$Code) {
+  [Console]::WriteLine((@{ok=$false;code=$Code}|ConvertTo-Json -Compress))
+  exit 0
+}
+function Short-Label([string]$Label, [int]$Max) {
+  $text=($Label -replace '[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]',' ').Trim()
+  if ($text.Length -gt $Max) {return $text.Substring(0,$Max)}
+  return $text
+}
+function Protect-Id([string]$Text) {
+  $hash=[Security.Cryptography.SHA256]::Create()
+  try {return [Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))}
+  finally {$hash.Dispose()}
+}
+function Control-State($ops) {
+  if ($ops.toggle) {return $ops.toggle.Current.ToggleState.ToString()}
+  if ($ops.select) {if ($ops.select.Current.IsSelected) {return 'Selected'} else {return 'Unselected'}}
+  return ''
+}
+try {
+  $q=ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+  Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+  # Initialize the automation client before registering Microsoft's Win32
+  # providers. Otherwise classic controls may appear as anonymous panes.
+  $null=[Windows.Automation.AutomationElement]::RootElement
+  try {
+    Add-Type -AssemblyName UIAutomationClientsideProviders
+    [Windows.Automation.ClientSettings]::RegisterClientSideProviders([UIAutomationClientsideProviders.UIAutomationClientSideProviders]::ClientSideProviderDescriptionTable)
+  } catch {}
+  $here=[Diagnostics.Process]::GetCurrentProcess().SessionId
+  $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
+  $rows=[Collections.Generic.List[object]]::new()
+  $win=$null
+  foreach ($element in $windows) {
+    try {
+      $c=$element.Current
+      if ($c.NativeWindowHandle -eq 0 -or $c.IsOffscreen -or -not $c.IsEnabled -or $c.IsPassword) {continue}
+      $p=[Diagnostics.Process]::GetProcessById($c.ProcessId)
+      $app=$p.ProcessName.ToLowerInvariant()
+      if ($p.SessionId -ne $here) {continue}
+      if ($q.op -eq 'list') {
+        if ($q.apps -cnotcontains $app) {continue}
+      } elseif ($app -cne $q.app) {continue}
+      $title=Short-Label $c.Name 140
+      if (-not $title) {continue}
+      $id=Protect-Id (@($c.ProcessId,$p.StartTime.ToFileTimeUtc(),$c.NativeWindowHandle,($element.GetRuntimeId()-join '.'),$app,$c.Name) -join '|')
+      if ($q.op -eq 'list') {
+        $rows.Add(@{app=$app;title=$title;identity=$id})
+        if ($rows.Count -ge 32) {break}
+      } elseif ($id -ceq $q.identity -and $title -ceq $q.title) {
+        $win=$element
+        $appId=$c.ProcessId
+        $fullTitle=$c.Name
+        break
+      }
+    }catch{continue}
+  }
+  if ($q.op -eq 'list') {Return-Result $rows.ToArray()}
+  if ($null -eq $win -or $q.op -notin @('inspect','act')) {Stop-Request 'changed'}
+  $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
+  $queue=[Collections.Queue]::new()
+  $queue.Enqueue($win)
+  $steps=0
+  while ($queue.Count -gt 0 -and $steps -lt 350 -and $rows.Count -lt 96) {
+    $parent=$queue.Dequeue()
+    try {$child=$walker.GetFirstChild($parent)} catch {continue}
+    while ($null -ne $child -and $steps -lt 350 -and $rows.Count -lt 96) {
+      $steps++
+      $el=$child
+      try {$child=$walker.GetNextSibling($el)} catch {$child=$null}
+      try {
+        $c=$el.Current
+        if ($c.ProcessId -ne $appId -or $c.IsPassword -or $c.IsOffscreen -or $c.ControlType -eq [Windows.Automation.ControlType]::Window) {continue}
+        $kind=$c.ControlType.ProgrammaticName -replace '^ControlType\.',''
+        if ($kind -notin @('Edit','Document','Password','TitleBar','MenuBar')) {$queue.Enqueue($el)}
+        if ($kind -notin @('Button','CheckBox','RadioButton','ComboBox','TabItem','ListItem','Text','Edit','Document','Hyperlink','MenuItem','SplitButton')) {continue}
+        $label=Short-Label $c.Name 130
+        if ($label -match 'password|passcode|credential|verification code|secret|token|密码|验证码|登录|口令|密钥|转账|付款|支付|购买|删除|关闭|退出') {continue}
+        if (-not $label -and $c.AutomationId -match '^[a-zA-Z0-9_-]{1,54}$') {$label=$c.AutomationId}
+        $ops=@{}
+        $pat=$null
+        if ($c.IsEnabled -and $kind -in @('Button','CheckBox','RadioButton','TabItem','ListItem','SplitButton') -and $label) {
+          if ($el.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pat)) {$ops.invoke=$pat}
+          if ($el.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pat)) {$ops.toggle=$pat}
+          if ($el.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pat)) {$ops.select=$pat}
+        }
+        if ($c.IsEnabled -and $kind -in @('Edit','Document') -and $el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pat)) {
+          if (-not $pat.Current.IsReadOnly -and [string]::IsNullOrEmpty($pat.Current.Value)) {$ops.setValue=$pat}
+        }
+        if (-not $label -and $ops.Count -eq 0) {continue}
+        $state=Control-State $ops
+        $key=Protect-Id (@($id,($el.GetRuntimeId()-join '.'),$c.AutomationId,$kind,$c.Name,$c.IsEnabled,$state) -join '|')
+        if ($q.op -eq 'inspect') {
+          $rows.Add(@{identity=$key;role=$kind;label=$label;state=$state;actions=@($ops.Keys);password=$false;visible=$true})
+          continue
+        }
+        if ($key -cne $q.control -or -not $ops.ContainsKey($q.action)) {continue}
+      } catch {continue}
+      # Resolve once more immediately before acting. Never send global input,
+      # use the clipboard or activate another application to complete a request.
+      $verify=$el.Current
+      $again=Protect-Id (@($id,($el.GetRuntimeId()-join '.'),$verify.AutomationId,($verify.ControlType.ProgrammaticName -replace '^ControlType\.',''),$verify.Name,$verify.IsEnabled,(Control-State $ops)) -join '|')
+      if ($again -cne $key -or $win.Current.Name -cne $fullTitle -or $win.Current.IsOffscreen -or -not $win.Current.IsEnabled -or $verify.IsOffscreen -or $verify.IsPassword -or -not $verify.IsEnabled -or $verify.ProcessId -ne $appId) {Stop-Request 'changed'}
+      try {
+        # Never retry an action. Only poll a property that the action changed.
+        switch -CaseSensitive ($q.action) {
+          'invoke' {$ops.invoke.Invoke(); Return-Result @()}
+          'toggle' {$before=$ops.toggle.Current.ToggleState; $ops.toggle.Toggle()}
+          'select' {$ops.select.Select()}
+          'setValue' {
+            if ($ops.setValue.Current.IsReadOnly -or -not [string]::IsNullOrEmpty($ops.setValue.Current.Value)) {Stop-Request 'changed'}
+            $ops.setValue.SetValue([string]$q.value)
+          }
+          default {Stop-Request 'changed'}
+        }
+        $stable=0
+        for ($i=0;$i -lt 19;$i++) {
+          [Threading.Thread]::Sleep(65)
+          $confirmed=$false
+          if ($q.action -ceq 'toggle') {$confirmed=($ops.toggle.Current.ToggleState -ne $before)}
+          if ($q.action -ceq 'select') {$confirmed=$ops.select.Current.IsSelected}
+          if ($q.action -ceq 'setValue') {$confirmed=[string]::Equals([string]$ops.setValue.Current.Value,[string]$q.value,[StringComparison]::Ordinal)}
+          if ($confirmed) {$stable++} else {$stable=0}
+          if ($stable -ge 3) {Return-Result @()}
+        }
+      } catch {Stop-Request 'unverified'}
+      Stop-Request 'unverified'
+    }
+  }
+  if ($q.op -eq 'inspect') {Return-Result $rows.ToArray()}
+  Stop-Request 'changed'
+} catch {Stop-Request 'unavailable'}
+`

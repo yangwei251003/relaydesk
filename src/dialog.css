@@ -748,3 +748,30 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.window-head {
+  margin: 18px 0 10px;
+  font-size: 13px;
+}
+.window-list {
+  max-height: min(32vh, 286px);
+  overflow: auto;
+  margin: 0 0 16px;
+}
+.window-list .choice span {
+  overflow-wrap: anywhere;
+}
+.window-empty {
+  background: var(--soft);
+  padding: 16px;
+  border-radius: 12px;
+}
+.local-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.local-buttons button {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}

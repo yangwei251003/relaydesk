@@ -2,6 +2,7 @@ import { guard, safeMessage, secret, DeskError } from './security.mjs'
 import { inspectWorkspace, propose, commitLocal } from './workspace.mjs'
 import { planCommand, executeCommand } from './commands.mjs'
 import { pluginRequest, runPlugin } from './device-plugins.mjs'
+import { trackOutputs } from './project-files.mjs'
 
 // Created only by a start action on the authenticated device. The host has
 // neither the local approval IDs nor access to the UI action dispatcher.
@@ -10,7 +11,9 @@ export class LocalTurn {
   pending = new Map()
   received = new Set()
   controller = new AbortController()
-  constructor({ cwd, mode, emit, send, tools = new Map() }) {
+  constructor({ cwd, mode, emit, send, tools = new Map(), trusted = false }) {
+    this.trusted = trusted === true && mode === 'agent'
+    this.serial = Promise.resolve()
     this.tools = tools
     this.cwd = cwd
     this.mode = mode
@@ -31,6 +34,29 @@ export class LocalTurn {
     guard(this.pending.size < 10, '待确认的操作过多')
     const id = secret(20)
     this.pending.set(id, { ...job, remote: request.id })
+    // Only the authenticated local UI can opt into a trusted project. Never
+    // take consent from a model, project file, remote peer or task arguments.
+    if (this.trusted && ['file', 'command', 'plugin'].includes(job.kind)) {
+      this.serial = this.serial
+        .then(async () => {
+          if (!this.active || !this.pending.has(id)) return
+          this.emit({
+            type: 'localActivity',
+            label:
+              '完全访问 · ' +
+              (job.kind === 'file'
+                ? '写入 ' + job.proposal.path
+                : job.kind === 'command'
+                  ? '运行 ' + job.plan.program
+                  : job.job.plugin.name + ' / ' + job.job.name),
+          })
+          await this.answer({ id, ok: true })
+        })
+        .catch(() => {
+          if (this.active) this.result(request.id, false, '本机操作未能完成')
+        })
+      return
+    }
     this.emit({ type: 'request', id, ...details })
   }
   async receive(x) {
@@ -38,11 +64,27 @@ export class LocalTurn {
     if (x.type === 'started') {
       if (!this.started) {
         this.started = true
-        this.emit({ type: 'started' })
+        this.run = typeof x.run === 'string' ? x.run.slice(0, 64) : ''
+        this.emit({ type: 'started', run: this.run })
       }
       return
     }
     if (!this.started) return
+    if (x.type === 'progress' && x.run === this.run) {
+      this.emit({
+        type: 'progress',
+        run: this.run,
+        phase: this.executing
+          ? 'command'
+          : typeof x.phase === 'string'
+            ? x.phase.slice(0, 15)
+            : 'unknown',
+        quiet: Number.isSafeInteger(x.quiet) ? x.quiet : 0,
+      })
+      return
+    }
+    if (x.type === 'steered' && x.run === this.run && typeof x.id === 'string')
+      this.emit({ type: 'steered', run: this.run, id: x.id.slice(0, 64) })
     if (x.type === 'activity' && typeof x.label === 'string')
       this.emit({ type: x.type, label: x.label.slice(0, 240) })
     if (
@@ -76,6 +118,10 @@ export class LocalTurn {
       guard(x.kind === 'file', '未知的设备操作')
       const args = typeof x.args === 'string' ? JSON.parse(x.args) : x.args
       guard(args && typeof args === 'object' && !Array.isArray(args))
+      if (x.tool === 'read_attachment') {
+        this.offer(x, { kind: 'file', tool: 'read_attachment', args }, { kind: 'attachment' })
+        return
+      }
       if (['project_tree', 'read_file', 'find_text'].includes(x.tool)) {
         const name = {
           project_tree: '读取本机目录',
@@ -98,11 +144,13 @@ export class LocalTurn {
           {
             kind: 'approval',
             command: job.display,
-            cwd: this.cwd,
+            cwd: job.plugin.kind === 'window' ? undefined : this.cwd,
             reason:
-              job.plugin.kind === 'local'
-                ? '读取本机项目信息，结果将提交给模型。'
-                : '启动此电脑配置的 MCP 插件。程序拥有本机用户权限，工具结果将提交给模型。',
+              job.plugin.kind === 'window'
+                ? job.step.reason
+                : job.plugin.kind === 'local'
+                  ? '读取本机项目信息，结果将提交给模型。'
+                  : '启动此电脑配置的 MCP 插件。程序拥有本机用户权限，工具结果将提交给模型。',
           },
           { kind: 'plugin', job },
         )
@@ -143,7 +191,10 @@ export class LocalTurn {
       return
     }
     try {
-      if (item.kind === 'input') {
+      if (item.kind === 'attachment') {
+        guard(typeof m.text === 'string' && m.text.length <= 96000)
+        this.result(item.remote, true, m.text)
+      } else if (item.kind === 'input') {
         const answer = m.answers?.choice?.answers?.[0]
         guard(typeof answer === 'string' && answer.length <= 4000, '答复过长')
         this.result(item.remote, true, answer, { choice: { answers: [answer] } })
@@ -154,6 +205,14 @@ export class LocalTurn {
       } else if (item.kind === 'plugin') {
         const output = await runPlugin(item.job, this.controller.signal)
         if (!this.active) return
+        if (item.job.plugin.kind === 'window') {
+          this.emit({
+            type: 'localActivity',
+            label: item.job.name === 'inspect' ? '已检查选定窗口' : '已发出本机窗口操作',
+          })
+          this.result(item.remote, true, output)
+          return
+        }
         this.emit({
           type: 'command',
           command: item.job.plugin.name + ' / ' + item.job.name,
@@ -165,12 +224,15 @@ export class LocalTurn {
         guard(!this.executing, '请等待当前命令执行完成')
         this.executing = true
         this.emit({ type: 'activity', label: '在本机执行 ' + item.plan.program })
+        const outputs = trackOutputs(this.cwd)
         let outcome
         try {
           outcome = await executeCommand(item.plan, this.controller.signal, (n) => {
             this.emit({ type: 'activity', label: '本机执行中 · 已收到 ' + n + ' 个字符' })
           })
         } finally {
+          const paths = outputs()
+          if (this.active && paths.length) this.emit({ type: 'localOutputs', paths })
           this.executing = false
         }
         if (!this.active) return

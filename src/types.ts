@@ -16,6 +16,9 @@ export type Device = {
   status: string
   online: boolean
   active: boolean
+  windows?: number
+  recovering?: boolean
+  running?: number
   stopping: boolean
   since: number
   created: number
@@ -47,6 +50,7 @@ export type Extension = {
   enabled: boolean
   instruction?: string
   local?: boolean
+  portable?: boolean
 }
 export type DataFile = {
   name: string
@@ -72,13 +76,15 @@ export type Project = {
   recall?: boolean
   folder?: FileSystemDirectoryHandle
 }
-export type Change = { path: string; diff: string }
+export type Change = { path: string; diff: string; folder?: boolean }
 export type Message = {
+  steer?: boolean
   role: 'user' | 'assistant' | 'activity' | 'event'
   text: string
   item?: string
   files?: { name: string; kind: string; id?: string }[]
   changes?: Change[]
+  outputs?: string[]
   command?: string
   output?: string
   code?: number
@@ -95,6 +101,7 @@ export type Chat = {
   messages: Message[]
   pinned?: boolean
   archived?: boolean
+  unconfirmed?: boolean
   usage?: number
 }
 export type Approval = {
@@ -118,12 +125,14 @@ export type Approval = {
 }
 export type Proposal = { path: string; folder: boolean; previous: string | null; next: string }
 export type Entry = { name: string; url: string; code: string }
+export type WindowChoice = { id: string; program: string; title: string; expires: number }
 export type Invite = { expires: number; days: number; code: string }
 export type Dialog =
   | ''
   | 'connect'
   | 'admin'
   | 'extensions'
+  | 'windows'
   | 'project'
   | 'settings'
   | 'search'
@@ -138,6 +147,8 @@ export type Dialog =
   | 'attachment'
 export type Wire = Record<string, any>
 export type Preferences = {
+  followup?: 'queue' | 'steer'
+  sendShortcut?: 'enter' | 'modifier'
   theme: 'light' | 'dark' | 'system'
   model: string
   effort: string

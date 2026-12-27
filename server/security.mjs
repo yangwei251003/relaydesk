@@ -164,6 +164,16 @@ export class Registry {
   touch(id) {
     this.db.prepare('UPDATE devices SET seen=? WHERE id=?').run(this.now(), id)
   }
+  extend(id) {
+    const now = this.now()
+    const until = now + 90 * 86400000
+    const update = this.db
+      .prepare("UPDATE devices SET until=? WHERE id=? AND status='active' AND until>? AND until<?")
+      .run(until, id, now, until - 86400000)
+    guard(update.changes === 1, '只能为有效且剩余不足 89 天的设备延长授权')
+    this.record('延长设备授权至 90 天', id)
+    return until
+  }
   countTurn(id) {
     this.db.prepare('UPDATE devices SET turns=turns+1 WHERE id=?').run(id)
   }

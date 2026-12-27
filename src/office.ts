@@ -15,9 +15,9 @@ const runs = (node: Element) =>
   elements(node, 't')
     .map((x) => x.textContent || '')
     .join('')
-const limit = 125000
+const limit = 8_000_000
 export async function officeText(file: File) {
-  if (file.size > 12 * 1024 * 1024) throw Error('Office 文件最大 12 MB')
+  if (file.size > 128 * 1024 * 1024) throw Error('Office 文件最大 128 MB')
   const format = file.name.toLowerCase().split('.').pop()
   const match =
     format === 'docx'
@@ -31,7 +31,7 @@ export async function officeText(file: File) {
     filter: (entry) => {
       if (!match.test(entry.name)) return false
       bytes += entry.originalSize
-      if (++count > 100 || entry.originalSize > 6_000_000 || bytes > 16_000_000)
+      if (++count > 800 || entry.originalSize > 24_000_000 || bytes > 64_000_000)
         throw Error('文档展开后过大，请拆分文件')
       return true
     },
@@ -39,7 +39,7 @@ export async function officeText(file: File) {
   let data = ''
   function append(line: string) {
     data += line + '\n'
-    if (data.length > limit) throw Error('文档文字超过 12.5 万字，请拆分文件')
+    if (data.length > limit) throw Error('文档文字超过 800 万字，请拆分文件')
   }
   const shared = files['xl/sharedStrings.xml']
     ? elements(parse(files['xl/sharedStrings.xml']), 'si').map(runs)

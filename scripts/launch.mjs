@@ -10,6 +10,7 @@ import { WebSocket } from 'ws'
 const base = fileURLToPath(new URL('..', import.meta.url))
 const mode = process.argv[2] || 'owner'
 if (!['owner', 'client'].includes(mode)) throw Error('Invalid role')
+if (mode === 'owner' && existsSync(join(base, 'runtime/client-only'))) throw Error('副机应用无主机权限')
 const dir = resolve(
   process.env.RELAYDESK_HOME ||
     join(process.env.LOCALAPPDATA || join(homedir(), '.local/share'), 'Relaydesk'),
@@ -90,7 +91,7 @@ async function show() {
     app.on('error', () => console.log('请在浏览器打开本机文件 ' + page))
     app.unref()
   }
-  console.log('Relaydesk 已就绪 · ' + (mode === 'owner' ? '主机工作台' : '本机连接器'))
+  console.log('Relaydesk 已就绪 · ' + (mode === 'owner' ? '主机工作台' : '副机工作台'))
 }
 async function run() {
   if (await current()) {

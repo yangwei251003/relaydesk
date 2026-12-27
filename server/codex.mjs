@@ -166,7 +166,7 @@ export class CodexProcess extends EventEmitter {
       } else if (m.method) this.emit('event', m)
     })
     await this.call('initialize', {
-      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.1.1' },
+      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.2.0' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.send({ method: 'initialized', params: {} })
@@ -202,21 +202,30 @@ export class CodexProcess extends EventEmitter {
   // Independent official CLI status sees a logout even if an existing
   // app-server is still holding a previously valid session in memory.
   async checkLogin() {
-    const signedIn = await new Promise((done) => {
-      execFile(
-        this.exe,
-        ['login', 'status'],
-        {
-          cwd: this.cwd,
-          env: modelEnv(),
-          timeout: 8000,
-          encoding: 'utf8',
-          windowsHide: true,
-          maxBuffer: 16384,
-        },
-        (err, out, diag) => done(!err && /chatgpt/i.test(out + diag)),
-      )
-    })
+    const check = () =>
+      new Promise((done) => {
+        execFile(
+          this.exe,
+          ['login', 'status'],
+          {
+            cwd: this.cwd,
+            env: modelEnv(),
+            timeout: 8000,
+            encoding: 'utf8',
+            windowsHide: true,
+            maxBuffer: 16384,
+          },
+          (err, out, diag) => {
+            if (err?.killed || ['EAGAIN', 'ETIMEDOUT', 'EBUSY'].includes(err?.code)) return done(null)
+            done(!err && /chatgpt/i.test(out + diag))
+          },
+        )
+      })
+    // Retry a transient process/timeout failure once. A confirmed logout or
+    // changed identity always fails closed, without a retry grace period.
+    let signedIn = await check()
+    if (signedIn === null) signedIn = await check()
+    guard(signedIn !== null, '主机暂时无法核实 Codex 登录状态')
     guard(signedIn, '请在主机的官方 Codex 重新登录 ChatGPT')
     return this.refresh()
   }

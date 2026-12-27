@@ -50,6 +50,8 @@ type SocketLike = {
   enableBulk?: () => void
   cancelUpload?: () => boolean
   enableDirect?: () => void
+  checkPath?: () => void
+  useReceiptHeartbeat?: () => void
 }
 export class Channel {
   socket?: SocketLike
@@ -59,6 +61,7 @@ export class Channel {
   userClosed = false
   denied = false
   approved = false
+  owner = false
   awaiting = false
   retryable = false
   send(m: Wire) {
@@ -80,10 +83,14 @@ export class Channel {
             'challenge',
             'ready',
             'pending',
+            'authorization',
+            'portable',
             'denied',
             'error',
             'started',
+            'steered',
             'activity',
+            'progress',
             'message',
             'delta',
             'plan',
@@ -95,15 +102,18 @@ export class Channel {
         if (m.type === 'request' && !['file', 'input'].includes(m.kind)) return
       }
       if (m.type === 'local' && localMode) {
+        this.owner = m.role === 'owner'
         this.send({ type: 'localAuth', secret: boot, adminUI: openAdmin })
         return
       }
       if (m.type === 'challenge' && !localMode) {
+        this.on({ type: 'joinPhase', phase: 'identity' })
         const proof = await signIn(m.hub, m.nonce)
         if (this.socket === source)
           this.send({
             type: 'auth',
             kind: 'web',
+            parallel: true,
             ...proof,
             name: this.current?.name,
             code: this.current?.code,
@@ -116,6 +126,7 @@ export class Channel {
         this.current.code = ''
         if (!localMode) {
           localSet('contact', { name: this.current.name, url: this.current.url })
+          if (m.receiptHeartbeat === true) source.useReceiptHeartbeat?.()
           source.enableBulk?.()
           source.enableDirect?.()
         }
@@ -154,6 +165,7 @@ export class Channel {
         return
       }
       if (!localMode && args && attempt < 2 && !authenticated && parseLink(args.url).relay) {
+        this.on({ type: 'joinPhase', phase: 'retry' })
         this.retryTimer = window.setTimeout(() => this.connect(args, attempt + 1), 1200 * (attempt + 1))
         return
       }
@@ -168,9 +180,17 @@ export class Channel {
     try {
       const relay = !localMode && args?.url ? parseLink(args.url).relay : null
       if (!attempt || !this.approved) this.on({ type: 'connecting' })
+      if (!localMode) this.on({ type: 'joinPhase', phase: 'starting' })
       if (relay) {
         const w = connectRelay(relay)
         wire = this.socket = w
+        w.on('open', () => {
+          if (this.socket === wire) this.on({ type: 'joinPhase', phase: 'joined' })
+        })
+        for (const state of ['degraded', 'recovering', 'restored'])
+          w.on(state, () => {
+            if (this.socket === wire) this.on({ type: 'transport', state })
+          })
         w.on('route', (path: string) => {
           if (this.socket === wire) this.on({ type: 'route', path })
         })

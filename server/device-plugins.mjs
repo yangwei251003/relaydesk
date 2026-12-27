@@ -112,7 +112,7 @@ export function devicePlugins(root, file, skills) {
   }
   return { ...skills, warnings }
 }
-export function selectPlugins(ids, bindings, mode) {
+export function selectPlugins(ids, bindings, mode, windowGrant = null) {
   guard(Array.isArray(ids) && ids.length <= 6)
   const skills = [],
     tools = new Map()
@@ -130,6 +130,11 @@ export function selectPlugins(ids, bindings, mode) {
       tools.set(key, { plugin, name, description })
     }
   }
+  if (windowGrant) {
+    guard(windowGrant.kind === 'window' && mode === 'agent', '请选择执行模式')
+    for (const [name, description] of Object.entries(windowGrant.tools))
+      tools.set(windowGrant.prefix + '.' + name, { plugin: windowGrant, name, description })
+  }
   guard(tools.size <= 24, '单次最多启用 24 个插件工具')
   const guidance = tools.size
     ? 'Use call_device_plugin only with the following user-selected actions on this turn. Each action needs local approval. Supply arguments_json as JSON object text.\n' +
@@ -146,6 +151,10 @@ export function pluginRequest(a, tools, cwd) {
   const args = JSON.parse(a.arguments_json)
   guard(args && typeof args === 'object' && !Array.isArray(args))
   const { plugin, name } = item
+  if (plugin.kind === 'window') {
+    const step = plugin.prepare(name, args)
+    return { plugin, name, cwd, step, display: step.display }
+  }
   if (plugin.kind === 'mcp') {
     const rel = relative(cwd, plugin.exe)
     guard(isAbsolute(rel) || rel.startsWith('..'), '插件程序必须位于项目以外')
@@ -164,7 +173,8 @@ export async function runPlugin(job, signal) {
   signal.throwIfAborted()
   guard(validateFolder(cwd) === cwd, '项目目录已变更')
   let result
-  if (plugin.kind === 'mcp') result = await stdio(job, signal)
+  if (plugin.kind === 'window') result = await plugin.execute(job.step, signal, cwd)
+  else if (plugin.kind === 'mcp') result = await stdio(job, signal)
   else if (name === 'environment') result = describeProject(cwd)
   else if (name === 'status') result = await status(cwd)
   else if (name === 'diff') result = await gitDiff(cwd, args.path)
@@ -283,7 +293,7 @@ function stdio({ plugin, name, args, cwd }, signal) {
       params: {
         protocolVersion: '2025-11-25',
         capabilities: {},
-        clientInfo: { name: 'relaydesk', version: '1.1.1' },
+        clientInfo: { name: 'relaydesk', version: '1.2.0' },
       },
     })
   })

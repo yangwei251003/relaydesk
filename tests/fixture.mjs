@@ -41,6 +41,10 @@ export class FakeRpc extends EventEmitter {
         }
       case 'turn/start':
         return { turn: { id: 'run' } }
+      case 'thread/read':
+        return { thread: { id: params.threadId, status: { type: 'active' } } }
+      case 'turn/steer':
+        return { turnId: params.expectedTurnId }
       case 'turn/interrupt':
         this.emit('event', {
           method: 'turn/completed',

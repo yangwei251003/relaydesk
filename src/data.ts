@@ -6,6 +6,7 @@ const db = openDB('relaydesk-private-v1', 1, {
   },
 })
 export const loadAll = async <T>(bucket: string): Promise<T[]> => (await db).getAll(bucket)
+export const loadChat = async (id: string): Promise<Chat | undefined> => (await db).get('chats', id)
 export const put = async (bucket: string, value: Chat | Project | Extension) =>
   (await db).put(bucket, value, value.id)
 export const remove = async (bucket: string, id: string) => (await db).delete(bucket, id)

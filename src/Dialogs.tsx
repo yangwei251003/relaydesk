@@ -1,4 +1,3 @@
-import { makeLink } from '../shared/relay.mjs'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -13,6 +12,7 @@ import {
   Link2,
   LockKeyhole,
   MonitorSmartphone,
+  AppWindow,
   Plus,
   Puzzle,
   RefreshCw,
@@ -144,6 +144,11 @@ export function Dialogs({ d }: { d: Desk }) {
                 </label>
               </>
             )}
+            {d.status === 'connecting' && d.joinPhase && !d.reason && (
+              <p role="status" className="hint">
+                {d.joinPhase}…
+              </p>
+            )}
             {d.reason && <div className="warning">{d.reason}</div>}
             <div className="hint privacy">
               <LockKeyhole size={15} />
@@ -155,7 +160,7 @@ export function Dialogs({ d }: { d: Desk }) {
               <button className="choice slim connector-choice" onClick={() => d.modal('download')}>
                 <Terminal size={16} />
                 <span>
-                  要运行本机命令？<small>下载免登录连接器，使用本机 Git 和开发工具</small>
+                  下载副机工作台<small>文件、终端和窗口操作已集成，无需另外登录 ChatGPT</small>
                 </span>
                 <ChevronRight size={16} />
               </button>
@@ -253,20 +258,39 @@ export function Dialogs({ d }: { d: Desk }) {
                       placeholder="my-project"
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === 'Enter' &&
+                          !e.nativeEvent.isComposing &&
+                          newName.trim() &&
+                          !d.opening
+                        )
+                          void d.openFolder('native', folder.trim(), newName.trim(), true)
+                      }}
                     />
                   </label>
                   <button
                     className="primary"
                     disabled={!newName.trim() || d.opening || d.busy}
-                    onClick={() => d.openFolder('native', folder.trim(), newName.trim())}
+                    onClick={() => d.openFolder('native', folder.trim(), newName.trim(), true)}
                   >
-                    {folder.trim() ? '在上述目录中创建并打开' : '选择保存位置并创建'}
+                    {d.opening ? '创建中…' : folder.trim() ? '在上述目录中创建并打开' : '立即创建并打开'}
                   </button>
+                  {!folder.trim() && (
+                    <>
+                      <p className="hint">默认位置 {d.projectsRoot}</p>
+                      <button
+                        className="secondary"
+                        disabled={!newName.trim() || d.opening || d.busy}
+                        onClick={() => d.openFolder('native', '', newName.trim())}
+                      >
+                        选择其他位置并创建
+                      </button>
+                    </>
+                  )}
                 </>
               )}
-              <p className="hint">
-                仅打开你信任的项目。连接器会按任务读取项目，执行命令和修改文件前需要你的确认。
-              </p>
+              <p className="hint">仅打开你信任的项目。默认逐项确认，副机可在项目中开启完全访问。</p>
             </div>
           ) : (
             <>
@@ -462,11 +486,104 @@ export function Dialogs({ d }: { d: Desk }) {
         d.preview?.path || '预览',
         d.preview?.diff ? (
           <Patch diff={d.preview.text} />
+        ) : d.preview?.image ? (
+          <img className="asset-preview" alt={d.preview.path} src={d.preview.image} />
         ) : (
           <pre className="text-preview">{d.preview?.text || '空文件'}</pre>
         ),
-        <CopyButton label="复制内容" text={d.preview?.text || ''} />,
+        <>
+          {!!d.preview?.text && !d.preview.folder && (
+            <CopyButton label="复制内容" text={d.preview.text} />
+          )}
+          {d.native && d.preview && !d.preview.diff && (
+            <>
+              <button className="secondary" onClick={() => d.openItem(d.preview!.path, 'reveal')}>
+                {d.preview.folder ? '打开文件夹' : '打开所在文件夹'}
+              </button>
+              {d.preview.canOpen && !d.preview.folder && (
+                <button className="primary" onClick={() => d.openItem(d.preview!.path, 'open')}>
+                  打开文件
+                </button>
+              )}
+            </>
+          )}
+          {!d.native && d.preview?.file && (
+            <button
+              className="primary"
+              onClick={() => download(d.preview!.file!, d.preview!.file!.name)}
+            >
+              下载文件
+            </button>
+          )}
+        </>,
         true,
+      )
+    case 'windows':
+      if (!d.hasWindows || !d.connected || !d.project?.path) return null
+      return modal(
+        '操作本机窗口',
+        <>
+          <div className="pair-intro">
+            <div className="host-icon">
+              <AppWindow />
+            </div>
+            <div>
+              <strong>选择一个窗口，仅用于下一次任务</strong>
+              <p>
+                选择后切换到执行模式。
+                {d.trusted
+                  ? '完全访问已开启，本次可直接操作选定窗口。'
+                  : '读取控件、点击或填写时会在此电脑上确认。'}
+              </p>
+            </div>
+          </div>
+          <div className="local-buttons">
+            <button
+              className="secondary"
+              disabled={d.windowBusy}
+              onClick={() => d.openLocal('calculator')}
+            >
+              打开计算器
+            </button>
+            <button className="secondary" disabled={d.windowBusy} onClick={() => d.openLocal('notepad')}>
+              打开记事本
+            </button>
+          </div>
+          <div className="row window-head">
+            <strong>{d.windowBusy ? '正在查找窗口…' : '可选窗口 · ' + d.windowList.length}</strong>
+            <div className="stretch" />
+            <button className="text-button" disabled={d.windowBusy} onClick={d.listWindows}>
+              {d.windowBusy ? spin : <RefreshCw size={14} />}刷新列表
+            </button>
+          </div>
+          {d.windowError ? (
+            <p className="warning">{d.windowError}</p>
+          ) : !d.windowBusy && !d.windowList.length ? (
+            <p className="hint window-empty">
+              请先打开一个受支持的普通权限窗口，保持窗口可见，再点击刷新列表。可以从 Windows
+              计算器或空白记事本开始。
+            </p>
+          ) : null}
+          <div className="window-list">
+            {d.windowList.map((x) => (
+              <button key={x.id} className="choice slim" onClick={() => d.pickWindow(x)}>
+                <AppWindow />
+                <span dir="auto">
+                  {x.title}
+                  <small>{x.program}</small>
+                </span>
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
+          <p className="hint">
+            列表仅在本机显示。允许读取后，可见控件名称会经过主机发给模型。支持计算器、记事本、画图和部分
+            Office 等应用公开的辅助功能控件，不会截取全屏或接管鼠标。请避开含敏感信息的窗口。
+          </p>
+        </>,
+        <button className="secondary" onClick={d.close}>
+          取消
+        </button>,
       )
     case 'extensions':
       return <Extensions d={d} />
@@ -585,11 +702,13 @@ export function Dialogs({ d }: { d: Desk }) {
               alt={f.name}
             />
           ) : (
-            <pre className="text-preview">{f.data}</pre>
+            <pre className="text-preview">
+              {f.data.slice(0, 160000)}
+              {f.data.length > 160000 ? '\n… 预览仅显示前 16 万字，原件保留完整内容。' : ''}
+            </pre>
           )}
           <p className="hint">
-            本机原件 · {Math.ceil(f.source.size / 1024)}{' '}
-            KB。预览显示上次提交给模型的图片压缩版或文件文字。
+            本机原件 · {Math.ceil(f.source.size / 1024)} KB。图片会压缩，大文档按需分段读取。
           </p>
         </>,
         <>
@@ -699,6 +818,40 @@ export function Dialogs({ d }: { d: Desk }) {
             </select>
           </div>
           <label className="row spaced setting">
+            <span>发送消息</span>
+            <select
+              aria-label="发送消息"
+              value={d.prefs.sendShortcut || 'enter'}
+              onChange={(e) =>
+                d.config({ sendShortcut: e.target.value === 'enter' ? 'enter' : 'modifier' })
+              }
+            >
+              <option value="enter">Enter</option>
+              <option value="modifier">Ctrl / ⌘ + Enter</option>
+            </select>
+          </label>
+          <label className="row spaced setting">
+            <span>任务进行中发送消息</span>
+            <select
+              aria-label="任务进行中发送消息"
+              value={d.prefs.followup || 'queue'}
+              onChange={(e) => d.config({ followup: e.target.value === 'steer' ? 'steer' : 'queue' })}
+            >
+              <option value="queue">排队，完成后接着做</option>
+              <option value="steer">立即补充，附件排队</option>
+            </select>
+          </label>
+          {d.canTrust && (
+            <button className="choice slim" onClick={d.changeAccess}>
+              <ShieldCheck />
+              <span>
+                {d.trusted ? '收回完全访问' : '开启完全访问'}
+                <small>仅限本窗口、当前项目。断开后自动收回。</small>
+              </span>
+              <ChevronRight />
+            </button>
+          )}
+          <label className="row spaced setting">
             <span>将新对话保存在此浏览器</span>
             <input
               type="checkbox"
@@ -743,7 +896,7 @@ export function Dialogs({ d }: { d: Desk }) {
           </button>
           <button className="choice slim" onClick={() => d.modal('download')}>
             <Download />
-            <span>使用本机连接器</span>
+            <span>使用副机工作台</span>
             <ChevronRight />
           </button>
           {d.role === 'client' && d.native && (
@@ -751,15 +904,15 @@ export function Dialogs({ d }: { d: Desk }) {
               className="choice slim danger-text"
               onClick={() =>
                 d.ensure(
-                  '关闭本机连接器？',
-                  '本机正在执行的任务将会停止。下次双击本机连接器可以重新进入。',
-                  '关闭连接器',
+                  '关闭副机工作台？',
+                  '本机正在执行的任务将会停止。下次双击副机工作台可以重新进入。',
+                  '关闭副机工作台',
                   () => d.send({ type: 'shutdown' }),
                 )
               }
             >
               <Unplug />
-              <span>关闭本机连接器</span>
+              <span>关闭副机工作台</span>
             </button>
           )}
           {d.role === 'owner' && (
@@ -779,7 +932,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.1.1 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.2.0 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>
@@ -816,7 +969,7 @@ export function Dialogs({ d }: { d: Desk }) {
                   ? '本机 Codex 沙箱'
                   : d.native
                     ? '本机执行，逐条批准'
-                    : '需要本机连接器'}
+                    : '需要副机工作台'}
               </strong>
             </div>
             <div>
@@ -849,6 +1002,38 @@ export function Dialogs({ d }: { d: Desk }) {
           </div>
           {d.native && d.role === 'client' && d.connected && (
             <>
+              {d.hasWindows && d.project?.path && (
+                <>
+                  <button
+                    className="choice slim"
+                    disabled={d.busy || d.windowBusy}
+                    onClick={d.listWindows}
+                  >
+                    <AppWindow />
+                    <span>
+                      操作本机窗口<small>选择一个应用窗口，按本项目权限执行。</small>
+                    </span>
+                    <ChevronRight />
+                  </button>
+                  <div className="local-buttons">
+                    <button className="secondary" disabled={d.busy} onClick={() => d.openLocal('files')}>
+                      <FolderOpen size={15} />
+                      打开文件夹
+                    </button>
+                    <button
+                      className="secondary"
+                      disabled={d.busy}
+                      onClick={() => d.openLocal('terminal')}
+                    >
+                      <Terminal size={15} />
+                      打开项目终端
+                    </button>
+                  </div>
+                  <p className="hint">
+                    PowerShell 由你在本机手动使用。模型申请的命令会在工作台另行确认。
+                  </p>
+                </>
+              )}
               <button
                 className="choice slim"
                 disabled={d.busy || !!d.diagnostic?.busy}
@@ -934,7 +1119,7 @@ export function Dialogs({ d }: { d: Desk }) {
       )
     case 'download':
       return modal(
-        '使用本机连接器',
+        '使用副机工作台',
         <>
           <div className="pair-intro">
             <div className="host-icon">
@@ -942,22 +1127,26 @@ export function Dialogs({ d }: { d: Desk }) {
             </div>
             <div>
               <strong>在这台电脑运行项目</strong>
-              <p>只在主机登录 Codex。连接器使用本机文件、开发工具、Git 和技能。</p>
+              <p>
+                只在主机登录 Codex。副机工作台使用本机文件、开发工具、Git 和技能。Windows
+                还可操作选定的应用窗口。
+              </p>
             </div>
           </div>
           <ol className="instructions">
             <li>在主机启动「主机工作台」，进入设备管理，生成本人专用的邀请链接。</li>
             <li>
-              在这台电脑下载并完整解压，双击「本机连接器」。在新页面粘贴完整邀请链接，点击「连接主机」。
+              在这台电脑下载并完整解压，双击「副机工作台」。在新页面粘贴完整邀请链接，点击「连接主机」。
             </li>
-            <li>在主机核对 6 位数字并确认，回到这台电脑选择项目。每次写入和执行命令前请核对内容。</li>
+            <li>
+              在主机核对 6
+              位数字并确认，回到这台电脑选择项目。可信项目可点「按需审批」，开启本窗口的完全访问。
+            </li>
+            <li>Windows 用户可点输入框旁的「＋」，选择「操作本机窗口」或「打开项目终端」。</li>
           </ol>
-          {d.connection.url && d.connection.code && (
-            <InviteTransfer url={d.connection.url} code={d.connection.code} />
-          )}
           <p className="hint">
-            网页和连接器分别配对，一个授权码只能使用一次。Windows x64 包自带 Node.js。macOS 和 Linux 需
-            Node.js 24.15+，执行 sh client.sh。无需登录 ChatGPT。
+            网页和副机工作台分别配对，一个授权码只能使用一次。Windows x64 包自带 Node.js。macOS 和 Linux
+            需 Node.js 24.15+，执行 sh client.sh。无需登录 ChatGPT。
           </p>
           <div className="download-links">
             <a className="primary" href={clientLink} target="_blank" rel="noreferrer">
@@ -984,20 +1173,6 @@ export function Dialogs({ d }: { d: Desk }) {
   }
 }
 
-function InviteTransfer({ url, code }: { url: string; code: string }) {
-  try {
-    const parsed = cleanLink(url)
-    return (
-      <div className="row spaced transfer">
-        <span>粘贴到本机连接器</span>
-        <CopyButton text={makeLink(parsed.url, code)} label="复制完整邀请链接" />
-      </div>
-    )
-  } catch {
-    return null
-  }
-}
-
 function Extensions({ d }: { d: Desk }) {
   const [q, set] = useState('')
   const [tab, sel] = useState('skill')
@@ -1005,11 +1180,11 @@ function Extensions({ d }: { d: Desk }) {
   const [limit, more] = useState(35)
   const visible = useMemo(
     () =>
-      [...d.skills, ...builtins, ...d.extensions].filter(
+      [...d.skills, ...builtins, ...d.portable, ...d.extensions].filter(
         (x) =>
           x.kind === tab && [x.name, x.description].join(' ').toLowerCase().includes(q.toLowerCase()),
       ),
-    [tab, q, d.extensions, d.skills],
+    [tab, q, d.extensions, d.skills, d.portable],
   )
   const select = (item: Extension) => {
     if (item.enabled) d.extension(item)
@@ -1081,11 +1256,13 @@ function Extensions({ d }: { d: Desk }) {
                   <em>
                     {!item.enabled
                       ? '未启用'
-                      : item.local
-                        ? '已导入'
-                        : item.instruction
-                          ? '内置'
-                          : '本机'}
+                      : item.portable
+                        ? '主机提供'
+                        : item.local
+                          ? '已导入'
+                          : item.instruction
+                            ? '内置'
+                            : '本机'}
                   </em>
                   {chosen ? <Check size={16} /> : <Plus size={16} />}
                 </button>
@@ -1115,9 +1292,9 @@ function Extensions({ d }: { d: Desk }) {
               ) : tab === 'plugin' ? (
                 <>
                   <Puzzle size={24} />
-                  <p>使用本机连接器可调用这台电脑的项目工具。主机上的已登录插件仅在主机工作台使用。</p>
+                  <p>使用副机工作台可调用这台电脑的项目工具。主机上的已登录插件仅在主机工作台使用。</p>
                   <button className="secondary" onClick={() => d.modal('download')}>
-                    查看连接器
+                    查看副机工作台
                   </button>
                 </>
               ) : (
@@ -1126,14 +1303,21 @@ function Extensions({ d }: { d: Desk }) {
             </div>
           )}
         </div>
+        {tab === 'plugin' && d.role !== 'owner' && (
+          <p className="hint">
+            官方 ImageGen 与 ChatGPT
+            账号插件在当前隔离模式中不可用。你可以上传图片给支持视觉的模型，或用「矢量绘图」生成 SVG
+            文件。
+          </p>
+        )}
         <p className="hint">
           {tab === 'skill'
             ? '导入的 Markdown 指令只在选中时随任务发送，不自动执行脚本。请只使用可信内容。'
             : d.role === 'owner'
               ? '显示官方接口返回的已安装插件，实际功能取决于插件授权。'
               : d.role === 'client'
-                ? '仅在本轮启用选中的工具，调用前需要确认。自定义 MCP 插件由此电脑的 plugins.json 配置。'
-                : '官方账号插件不会跨设备转移。可在连接器内使用这台电脑授权的项目工具。'}
+                ? '仅在本轮启用选中的工具。开启完全访问后自动执行。自定义 MCP 插件由此电脑的 plugins.json 配置。'
+                : '官方账号插件不会跨设备转移。可在副机工作台内使用这台电脑授权的项目工具。'}
         </p>
       </div>
       <footer className="actions">

@@ -1,5 +1,5 @@
-// Commands are proposals. Only a single-use decision from the authenticated
-// loopback UI can give an already-resolved invocation to executeCommand().
+// Command execution requires local approval or a locally trusted project
+// session. Project and executable checks apply in both modes.
 import { spawn, execFile } from 'node:child_process'
 import { delimiter, join, isAbsolute, relative, dirname, basename } from 'node:path'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
@@ -195,17 +195,11 @@ export async function executeCommand(plan, signal, onProgress = () => {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let output = '',
-      timedOut = false,
       count = 0,
       last = 0
     const stop = () => stopTree(p)
-    const timer = setTimeout(
-      () => {
-        timedOut = true
-        stop()
-      },
-      15 * 60 * 1000,
-    )
+    // A quiet build can legitimately run for hours. The local Stop action,
+    // revoked access or a lost authenticated session still aborts its process tree.
     signal.addEventListener('abort', stop, { once: true })
     for (const stream of [p.stdout, p.stderr]) {
       stream.setEncoding('utf8')
@@ -219,7 +213,6 @@ export async function executeCommand(plan, signal, onProgress = () => {}) {
       })
     }
     const clean = () => {
-      clearTimeout(timer)
       signal.removeEventListener('abort', stop)
     }
     p.once('error', () => {
@@ -234,10 +227,7 @@ export async function executeCommand(plan, signal, onProgress = () => {}) {
       }
       resolve({
         code: code ?? -1,
-        output:
-          (timedOut ? '已达到 15 分钟单条命令时限。\n' : '') +
-          (count > output.length ? '[仅显示末尾输出]\n' : '') +
-          redactOutput(output, plan.cwd),
+        output: (count > output.length ? '[仅显示末尾输出]\n' : '') + redactOutput(output, plan.cwd),
       })
     })
   })

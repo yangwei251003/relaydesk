@@ -1,4 +1,5 @@
 import { join, relative, isAbsolute } from 'node:path'
+import { homedir } from 'node:os'
 import {
   existsSync,
   statSync,
@@ -11,6 +12,21 @@ import {
 import { validateFolder, blocked, localEnvironment } from './codex.mjs'
 import { invalidName } from '../shared/paths.mjs'
 import { guard, DeskError } from './security.mjs'
+
+export const projectsRoot = () => join(homedir(), 'Relaydesk Projects')
+// Local quick-create skips the shell folder picker and network locations.
+export function localProjectBase() {
+  const dir = projectsRoot()
+  try {
+    mkdirSync(dir, { mode: 0o700 })
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw new DeskError('无法在用户目录创建项目，请指定其他本机目录')
+  }
+  guard(!lstatSync(dir).isSymbolicLink() && statSync(dir).isDirectory(), '默认位置不是可用的本机文件夹')
+  const base = validateFolder(dir)
+  guard(!relative(realpathSync(homedir()), join(base, '..')), '默认项目位置已变更')
+  return base
+}
 
 const projectTools = [
   ['package.json', 'Node.js', ['node']],

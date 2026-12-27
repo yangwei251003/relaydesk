@@ -57,9 +57,36 @@ for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
     if (!p.startsWith(name + '/')) throw Error('Unexpected archive root')
     check(p, bytes)
     const rel = p.slice(name.length + 1)
+    if (
+      /^(?:主机工作台\.exe|runtime\/RelaydeskTray\.exe|scripts\/setup-codex\.mjs|owner\.sh|.*\.cmd)$/i.test(
+        rel,
+      )
+    )
+      throw Error('Unexpected owner launcher or setup utility')
+    if (/\.exe$/i.test(rel)) {
+      const original =
+        rel === 'runtime/node.exe'
+          ? process.execPath
+          : rel === '副机工作台.exe'
+            ? join('.local', 'windows-build', rel)
+            : null
+      if (name !== 'Relaydesk-Windows-x64' || !original || !readFileSync(original).equals(bytes))
+        throw Error('Unknown or stale executable')
+    }
     if (/^(dist|server|shared|scripts)\//.test(rel) && !readFileSync(rel).equals(bytes))
       throw Error('Stale release file ' + rel)
   }
+  if (
+    Buffer.from(entries[name + '/runtime/client-only'] || [])
+      .toString()
+      .trim() !== '1'
+  )
+    throw Error('Missing role marker')
+  if (
+    name === 'Relaydesk-Windows-x64' &&
+    (!entries[name + '/副机工作台.exe'] || !entries[name + '/runtime/node.exe'])
+  )
+    throw Error('Missing Windows launcher or runtime')
   if (!entries[name + '/dist/index.html'] || !entries[name + '/server/start.mjs'])
     throw Error('Incomplete build')
 }

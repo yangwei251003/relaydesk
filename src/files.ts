@@ -54,7 +54,7 @@ export async function importFolder(files: File[]) {
     for (let j = 1; j < segments.length; j++) dirs.add(segments.slice(0, j).join('/'))
     total += f.size
     if (candidates.length + dirs.size >= 1500 || candidates.length >= 1400 || total > 30 * 1024 * 1024)
-      throw Error('导入副本限 1400 个文件、1500 个条目和 30 MB。大型项目请用本机连接器')
+      throw Error('导入副本限 1400 个文件、1500 个条目和 30 MB。大型项目请用副机工作台')
     candidates.push({ segments, file: f })
   }
   if (!candidates.length) throw Error('未找到可导入的项目文件')
@@ -254,7 +254,64 @@ function toBase64(file: Blob): Promise<string> {
     r.readAsDataURL(file)
   })
 }
-export async function attach(f: File): Promise<DataFile> {
+async function modelImage(f: File, limit: number) {
+  if (f.size <= Math.min(limit, 460000)) return f
+  const bitmap = await createImageBitmap(f)
+  try {
+    if (!bitmap.width || !bitmap.height) throw Error('图片尺寸无效')
+    const pixels = bitmap.width * bitmap.height
+    const noisy = f.size / pixels > (f.type === 'image/png' ? 1.3 : 0.58)
+    // A high-entropy source will not fit a small per-image budget at full
+    // resolution. Prefer a single bounded resize over several full encodes.
+    let scale = Math.min(
+      1,
+      1800 / Math.max(bitmap.width, bitmap.height),
+      noisy ? Math.sqrt(limit / (pixels * 0.82)) : 1,
+    )
+    const canvas = document.createElement('canvas')
+    for (let i = 0; i < 5; i++) {
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw Error('图片处理不可用，请换一张较小的图片')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const compressed = await new Promise<Blob | null>((cb) =>
+        canvas.toBlob(cb, 'image/webp', i === 0 ? 0.84 : i === 1 ? 0.76 : 0.72),
+      )
+      if (!compressed) break
+      if (compressed.size <= limit) return compressed.size < f.size ? compressed : f
+      scale *= Math.min(0.9, Math.sqrt(limit / compressed.size) * 1.03)
+    }
+    if (f.size > limit) throw Error('图片压缩后仍过大，请分批添加')
+    return f
+  } finally {
+    bitmap.close()
+  }
+}
+
+// Share the model-input budget between the largest images first. Originals
+// remain on this device. Do not pay for a second conversion if everything fits.
+export async function fitImages(files: DataFile[]) {
+  const images = files.filter((f) => f.kind === 'image').sort((a, b) => a.size - b.size)
+  const replacements = new Map<string, DataFile>()
+  let budget = 5_500_000
+  if (images.reduce((n, x) => n + x.size, 0) <= budget) return replacements
+  for (const [i, f] of images.entries()) {
+    const allowance = Math.floor(budget / (images.length - i))
+    if (f.size <= allowance) {
+      budget -= f.size
+      continue
+    }
+    if (!f.source || !f.id) throw Error('请重新选择原始图片')
+    const blob = await modelImage(f.source, allowance)
+    budget -= blob.size
+    replacements.set(f.id, { ...f, data: await toBase64(blob), size: blob.size })
+  }
+  return replacements
+}
+export async function attach(f: File, imageLimit = 5 * 1024 * 1024): Promise<DataFile> {
   if (ignored.test(f.name)) throw Error('已过滤敏感文件 ' + f.name)
   if (f.name.length > 180 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(f.name))
     throw Error('请缩短或更换附件名称')
@@ -263,48 +320,34 @@ export async function attach(f: File): Promise<DataFile> {
     return { name: f.name, kind: 'text', data: await officeText(f), size: f.size }
   }
   if (/^image\/(jpeg|png|webp)$/.test(f.type)) {
-    if (f.size > 20 * 1024 * 1024) throw Error('请选择 20 MB 以内的图片')
-    let blob: Blob = f
-    if (f.size > 460000) {
-      const bitmap = await createImageBitmap(f)
-      const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height))
-      const c = document.createElement('canvas')
-      c.width = Math.round(bitmap.width * scale)
-      c.height = Math.round(bitmap.height * scale)
-      const ctx = c.getContext('2d')!
-      ctx.fillStyle = 'white'
-      ctx.fillRect(0, 0, c.width, c.height)
-      ctx.drawImage(bitmap, 0, 0, c.width, c.height)
-      bitmap.close()
-      const small = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/webp', 0.84))
-      if (small && small.size < f.size) blob = small
-    }
-    if (blob.size > 5 * 1024 * 1024) throw Error('图片压缩后仍超过 5 MB')
+    if (f.size > 64 * 1024 * 1024) throw Error('请选择 64 MB 以内的图片')
+    const blob = await modelImage(f, imageLimit)
     return { name: f.name, kind: 'image', data: await toBase64(blob), size: blob.size }
   }
   if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
-    if (f.size > 12 * 1024 * 1024) throw Error('PDF 不得超过 12 MB')
+    if (f.size > 128 * 1024 * 1024) throw Error('PDF 最大 128 MB')
     const pdf = await import('pdfjs-dist')
     pdf.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
     const task = pdf.getDocument({ data: new Uint8Array(await f.arrayBuffer()), useWorkerFetch: false })
     const d = await task.promise
     try {
       let data = ''
-      for (let i = 1; i <= Math.min(d.numPages, 50); i++) {
+      if (d.numPages > 1200) throw Error('单份 PDF 最多 1200 页')
+      for (let i = 1; i <= d.numPages; i++) {
         const p = await d.getPage(i),
           t = await p.getTextContent()
         data += '\n第 ' + i + ' 页\n' + t.items.map((x) => ('str' in x ? x.str : '')).join(' ')
-        if (data.length > 125000) break
+        p.cleanup()
+        if (i % 10 === 0) await new Promise((r) => setTimeout(r, 0))
+        if (data.length > 16_000_000) throw Error('PDF 正文超过 1600 万字')
       }
       if (!data.replace(/第 \d+ 页|\s/g, '')) throw Error('没有提取到 PDF 文字，请使用页面截图')
-      if (data.length > 125000 || d.numPages > 50)
-        throw Error('请拆分 PDF，每份不超过 50 页和 12.5 万字符')
       return { name: f.name, kind: 'text', data, size: f.size }
     } finally {
       await task.destroy()
     }
   }
-  if (f.size > 130000) throw Error('文本文件不能超过 130 KB')
+  if (f.size > 64 * 1024 * 1024) throw Error('文本文件最大 64 MB')
   let data
   try {
     data = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer())

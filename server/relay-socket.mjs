@@ -10,7 +10,7 @@ export class RelaySocket extends WebSocket {
     super(url, {
       agent: globalAgent,
       followRedirects: false,
-      handshakeTimeout: 12000,
+      handshakeTimeout: 10000,
       maxPayload: 512 * 1024,
       perMessageDeflate: false,
     })

@@ -78,7 +78,7 @@ class Broadcast extends EventBus {
       'wss://' + ref + '.supabase.co/realtime/v1/websocket?apikey=' + key + '&vsn=1.0.0',
     )
     this.serial = 0
-    this.timer = setTimeout(() => this.close('连接中继超时'), 25000)
+    this.timer = setTimeout(() => this.close('连接中继超时'), 14000)
     this.ws.onopen = () => {
       if (this.closed) return
       this.write('phx_join', {
@@ -99,9 +99,9 @@ class Broadcast extends EventBus {
           this.live = true
           this.last = Date.now()
           this.beat = setInterval(() => {
-            if (Date.now() - this.last > 51000) this.close('中继心跳超时')
+            if (Date.now() - this.last > 21000) this.close('中继心跳超时')
             else this.write('heartbeat', {}, 'phoenix')
-          }, 20000)
+          }, 9000)
           this.emit('open')
         } else if (x.event === 'phx_reply' && x.topic === 'phoenix') this.last = Date.now()
         else if (
@@ -121,15 +121,19 @@ class Broadcast extends EventBus {
   }
   write(event, payload, topic = this.topic) {
     if (this.ws.readyState === 1)
-      this.ws.send(
-        JSON.stringify({
-          topic,
-          event,
-          payload,
-          ref: String(++this.serial),
-          join_ref: topic === 'phoenix' ? null : '1',
-        }),
-      )
+      try {
+        this.ws.send(
+          JSON.stringify({
+            topic,
+            event,
+            payload,
+            ref: String(++this.serial),
+            join_ref: topic === 'phoenix' ? null : '1',
+          }),
+        )
+      } catch {
+        this.close('中继发送失败')
+      }
   }
   post(payload) {
     this.write('broadcast', { type: 'broadcast', event: 'wire', payload })
@@ -143,6 +147,69 @@ class Broadcast extends EventBus {
     try {
       this.ws.close()
     } catch {}
+    this.emit('close', reason)
+  }
+}
+
+// Hold onto the live sealed session when only the broker connection is lost.
+// Do not reconnect a terminated session or reconstruct a model request.
+class ResilientBroadcast extends EventBus {
+  constructor(address, Socket) {
+    super()
+    this.address = address
+    this.Socket = Socket
+    this.backoff = 500
+    this.join()
+  }
+  get ws() {
+    return this.transport.ws
+  }
+  get live() {
+    return !this.closed && this.transport.live
+  }
+  fork(suffix) {
+    return this.transport.fork(suffix)
+  }
+  post(frame) {
+    if (this.live) this.transport.post(frame)
+  }
+  join() {
+    if (this.closed) return
+    let current
+    try {
+      current = this.transport = new Broadcast(this.address, this.Socket)
+    } catch {
+      if (!this.started) throw Error('无法建立中继连接')
+      this.retry = setTimeout(() => this.join(), this.backoff)
+      this.backoff = Math.min(9000, this.backoff * 2)
+      return
+    }
+    current.on('frame', (frame) => {
+      if (this.transport === current && !this.closed) this.emit('frame', frame)
+    })
+    current.on('open', () => {
+      if (this.transport !== current || this.closed) return
+      this.backoff = 500
+      const event = this.started ? 'restored' : 'open'
+      this.started = true
+      this.emit(event)
+    })
+    current.on('close', (reason) => {
+      if (this.closed || this.transport !== current) return
+      if (!this.started) {
+        this.close(reason)
+        return
+      }
+      this.emit('retrying', reason)
+      this.retry = setTimeout(() => this.join(), this.backoff + Math.floor(250 * Math.random()))
+      this.backoff = Math.min(9000, this.backoff * 2)
+    })
+  }
+  close(reason) {
+    if (this.closed) return
+    this.closed = true
+    clearTimeout(this.retry)
+    this.transport.close()
     this.emit('close', reason)
   }
 }
@@ -174,6 +241,74 @@ class SealedSocket extends EventBus {
     this.reliable = reliable
     this.session = hostSide ? (reliable ? 'v2-' : '') + b64(nacl.randomBytes(20)) : ''
     this.last = Date.now()
+  }
+  useReceiptHeartbeat() {
+    if (this.reliable && !this.hostSide) this.receiptHeartbeat = true
+  }
+  checkPath() {
+    if (this.readyState !== 1 || !this.reliable || !this.session) return
+    if (!this.direct && this.broker.live && Date.now() - this.broker.transport.last > 21000) {
+      this.broker.transport.close('重新检查中继连接')
+      return
+    }
+    if (Date.now() - (this.lastProbe || 0) > 3000) {
+      this.lastProbe = Date.now()
+      this.packet('probe')
+    }
+  }
+  // After a suspended tab wakes, the oldest receipt can leave a whole window
+  // of frames stranded behind one missing sequence number. Refill that gap
+  // as one paced batch. An earlier receipt skips already accepted parts.
+  catchUp(gap = false) {
+    if (
+      !this.reliable ||
+      this.readyState !== 1 ||
+      (!this.direct && !this.broker.live) ||
+      this.catching ||
+      !this.pending.size ||
+      Date.now() - (this.lastBatch || 0) < (gap ? 600 : 1800)
+    )
+      return
+    const now = Date.now()
+    const delayed = [...this.pending.values()].filter((p) => !p.seen && now - p.at >= (gap ? 450 : 1100))
+    if (!delayed.length) return
+    this.lastBatch = now
+    const step = () => {
+      this.catching = null
+      if (this.readyState !== 1 || (!this.direct && !this.broker.live)) return
+      let p
+      do {
+        p = delayed.shift()
+      } while (p && !this.pending.has(p.seq))
+      if (!p) return
+      if (!p.seen) {
+        p.at = Date.now()
+        p.gapAt = 0
+        this.deliver(p.frame, p)
+      }
+      if (delayed.length) this.catching = setTimeout(step, this.direct ? 12 : 115)
+    }
+    step()
+  }
+  recover() {
+    if (this.readyState !== 1 || !this.broker.live) return
+    if (!this.direct) {
+      // Pending entries already have a sequence number. Re-deliver only the
+      // same sealed frames. Duplicate receipts and payloads are idempotent.
+      this.lastAck = 0
+      for (const part of this.pending.values()) {
+        part.at = 0
+        part.lastPath = undefined
+      }
+      this.catchUp()
+      this.watchDelivery()
+      this.drain()
+      this.acknowledge()
+      this.checkPath()
+      if (!this.hostSide && this.directAllowed && this.fast?.closed) this.enableDirect(this.createPeer)
+    }
+    this.emit('route', this.direct ? 'direct' : 'relay')
+    this.emit('restored')
   }
   // Separate large transfers from the main heartbeat, pairing and control
   // connection. Only authenticated peers can allocate these temporary pipes.
@@ -249,14 +384,14 @@ class SealedSocket extends EventBus {
         this.direct = false
         if (this.readyState !== 1) return
         this.emit('route', 'relay')
-        if (!this.broker.live) this.terminate()
-        else {
+        this.catchUp()
+        if (this.broker.live) {
           // A previously direct peer may have lost its relay connection as
           // well. Recheck immediately instead of waiting a full heartbeat.
           const probe = this.sent + 1
           this.packet('probe')
           this.resumeTimer = setTimeout(() => {
-            if (this.readyState === 1 && !this.direct && this.pending.has(probe)) this.terminate()
+            if (this.readyState === 1 && !this.direct && this.pending.has(probe)) this.emit('degraded')
           }, 8000)
         }
       },
@@ -286,7 +421,7 @@ class SealedSocket extends EventBus {
       }
     }
     if (this.broker.live) this.broker.post(frame)
-    else this.terminate()
+    else if (!this.reliable) this.terminate()
   }
   get bufferedAmount() {
     return this.size + this.waitingBytes + (this.broker.ws.bufferedAmount || 0)
@@ -311,7 +446,9 @@ class SealedSocket extends EventBus {
     }
     this.size += text.length
     this.queue.push(text)
-    if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), this.hostSide ? 55 : 3)
+    if (this.queue.length >= 200) this.flush()
+    else if (!this.flushTimer)
+      this.flushTimer = setTimeout(() => this.flush(), this.hostSide ? (this.direct ? 48 : 112) : 3)
   }
   flush() {
     clearTimeout(this.flushTimer)
@@ -345,7 +482,7 @@ class SealedSocket extends EventBus {
     this.drain()
   }
   drain() {
-    if (this.running || this.readyState !== 1) return
+    if (this.running || this.readyState !== 1 || (!this.direct && !this.broker.live)) return
     const bulk = !this.direct && this.pipes && this.outbound[0]?.[1]?.length > 2500
     const parallel = bulk ? this.bulkPaths().length : 0
     if (bulk && parallel < 3 && Date.now() < this.prepareUntil) {
@@ -381,6 +518,11 @@ class SealedSocket extends EventBus {
     this.delivery = setTimeout(() => {
       this.delivery = null
       if (this.readyState !== 1) return
+      if (!this.direct && !this.broker.live) return
+      if (this.catching) {
+        this.watchDelivery()
+        return
+      }
       const now = Date.now()
       for (const p of this.pending.values()) {
         const timeout = this.direct ? 1300 : Math.min(11500, 4200 + p.retries * 1600)
@@ -390,8 +532,12 @@ class SealedSocket extends EventBus {
         if (gap ? now - p.gapAt < 1700 + p.retries * 1500 : now - Math.max(p.at, this.lastAck) < timeout)
           continue
         if (p.seen && now - p.at < 18000) continue
-        if (p.retries >= 5) {
-          this.terminate()
+        if (this.direct && p.retries >= 2 && this.broker.live) {
+          this.fast?.close()
+          this.emit('degraded')
+        }
+        if (p.retries >= 8) {
+          this.terminate('投递确认超时')
           return
         }
         p.retries++
@@ -417,6 +563,14 @@ class SealedSocket extends EventBus {
   }
   packet(op, data = new Uint8Array()) {
     if ((!this.broker.live && !this.direct) || !this.session || this.readyState !== 1) return
+    // Extra heartbeats cannot overtake an unacknowledged heartbeat. Keep a
+    // slot free for user data, including the task's completion receipt.
+    if (
+      this.reliable &&
+      ['ping', 'pong', 'probe'].includes(op) &&
+      (this.pending.size >= WINDOW || [...this.pending.values()].some((p) => p.op === op))
+    )
+      return
     const seq = op === 'ack' ? this.received : ++this.sent
     const head = enc.encode([this.hostSide ? 'h' : 'c', this.session, seq, op].join(' ') + '\n')
     const buf = new Uint8Array(head.length + data.length)
@@ -428,6 +582,7 @@ class SealedSocket extends EventBus {
     if (this.reliable && op !== 'ack' && op !== 'close') {
       if (this.pending.size >= WINDOW + 4) return this.terminate()
       this.pending.set(seq, {
+        op,
         frame,
         bytes: data.length,
         at: Date.now(),
@@ -486,7 +641,11 @@ class SealedSocket extends EventBus {
             else p.gapAt ||= Date.now()
           }
       }
-      if (order === this.acked) return
+      if (order === this.acked) {
+        if (ahead.length && [...this.pending.values()].some((p) => p.gapAt && !p.seen && p.retries > 0))
+          this.catchUp(true)
+        return
+      }
       this.acked = order
       this.lastAck = Date.now()
       const latest = this.pending.get(order)
@@ -496,6 +655,12 @@ class SealedSocket extends EventBus {
         if (latency > 4000) this.relayWindow = Math.max(3, this.relayWindow - 1)
       }
       for (const n of this.pending.keys()) if (n <= order) this.pending.delete(n)
+      if (
+        this.pending.size &&
+        (Date.now() - this.last > 4500 ||
+          (ahead.length && [...this.pending.values()].some((p) => p.retries && !p.seen)))
+      )
+        this.catchUp(true)
       this.last = Date.now()
       this.emit('receipt')
       this.drain()
@@ -520,6 +685,7 @@ class SealedSocket extends EventBus {
       if (!this.reordered.has(order)) this.reordered.set(order, [op, data.subarray(i + 1)])
       return
     }
+    if (Date.now() - this.last > 6500) this.catchUp()
     let next = [op, data.subarray(i + 1)]
     while (next && this.readyState === 1) {
       this.received++
@@ -553,9 +719,14 @@ class SealedSocket extends EventBus {
       if (this.fast && chunk.length <= 15000) void this.fast.accept(dec.decode(chunk))
       return
     }
-    if (op === 'probe') return
+    if (op === 'probe') {
+      this.catchUp(true)
+      return
+    }
     if (op === 'ping' && !this.hostSide) {
-      this.packet('pong')
+      // receive() already scheduled an authenticated cumulative ACK.
+      // Only peers explicitly advertising support may omit the extra pong.
+      if (!this.receiptHeartbeat) this.packet('pong')
       this.emit('ping')
       return
     }
@@ -615,7 +786,7 @@ class SealedSocket extends EventBus {
     this.packet('close')
     this.terminate()
   }
-  terminate() {
+  terminate(reason) {
     if (this.readyState === 3) return
     this.readyState = 3
     this.closePipes()
@@ -623,6 +794,7 @@ class SealedSocket extends EventBus {
     this.key.fill(0)
     clearTimeout(this.flushTimer)
     clearTimeout(this.delivery)
+    clearTimeout(this.catching)
     clearTimeout(this.resumeTimer)
     clearTimeout(this.upgradeTimer)
     clearTimeout(this.ackTimer)
@@ -633,14 +805,14 @@ class SealedSocket extends EventBus {
     this.reordered.clear()
     clearTimeout(this.running)
     clearInterval(this.watch)
-    this.emit('close')
+    this.emit('close', reason)
     if (!this.hostSide) this.broker.close()
   }
 }
 export function connectRelay(address, Socket = WebSocket) {
   const { host } = decodeAddress(address)
   const key = nacl.box.keyPair()
-  const broker = new Broadcast(address, Socket)
+  const broker = new ResilientBroadcast(address, Socket)
   const socket = new SealedSocket(broker, false, key, bytes(host))
   key.secretKey.fill(0)
   broker.on('open', () => {
@@ -656,6 +828,10 @@ export function connectRelay(address, Socket = WebSocket) {
     socket.once('close', () => clearInterval(timer))
   })
   broker.on('frame', (f) => socket.receive(f))
+  broker.on('retrying', () => {
+    if (!socket.direct) socket.emit('recovering')
+  })
+  broker.on('restored', () => socket.recover())
   broker.on('close', (reason) => {
     if (socket.readyState === 1 && !socket.direct) {
       socket.emit('error', new Error(reason))
@@ -663,7 +839,18 @@ export function connectRelay(address, Socket = WebSocket) {
     }
   })
   socket.watch = setInterval(() => {
-    if (Date.now() - socket.last > (socket.session ? 48000 : 18000)) {
+    const now = Date.now()
+    if (socket.session && now - socket.last > (socket.receiptHeartbeat ? 23000 : 16000)) {
+      if (!socket.delayed) {
+        socket.delayed = true
+        socket.emit('degraded')
+      }
+      socket.checkPath()
+    } else if (socket.delayed) {
+      socket.delayed = false
+      socket.emit('restored')
+    }
+    if (now - socket.last > (socket.session ? 84000 : 17000)) {
       socket.emit('error', new Error('未收到主机响应'))
       socket.terminate()
     }
@@ -673,12 +860,20 @@ export function connectRelay(address, Socket = WebSocket) {
 export function serveRelay(address, privateKey, Socket, onPeer, onState) {
   const key = nacl.box.keyPair.fromSecretKey(privateKey)
   if (b64(key.publicKey) !== decodeAddress(address).host) throw Error('中继公钥不匹配')
-  const broker = new Broadcast(address, Socket)
+  const broker = new ResilientBroadcast(address, Socket)
   const peers = new Map()
   const recent = new Map()
   let period = Date.now(),
     count = 0
   broker.on('open', () => onState(true))
+  broker.on('retrying', (reason) => {
+    onState(false, reason, true)
+    for (const p of peers.values()) if (!p.direct) p.emit('recovering')
+  })
+  broker.on('restored', () => {
+    onState(true)
+    for (const p of peers.values()) p.recover()
+  })
   broker.on('frame', (f) => {
     if (!f || typeof f.id !== 'string' || !/^[-\w]{43}$/.test(f.id)) return
     const current = peers.get(f.id)
@@ -707,6 +902,7 @@ export function serveRelay(address, privateKey, Socket, onPeer, onState) {
     onState(false, reason)
   })
   return {
+    reconnect: () => broker.transport.close('重新建立中继连接'),
     close: () => {
       for (const p of peers.values()) p.close()
       broker.close()

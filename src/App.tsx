@@ -51,8 +51,9 @@ import { projectZip } from './files'
 import { Conversation, ApprovalDialog } from './Conversation'
 import { Dialogs } from './Dialogs'
 
-export function App() {
-  const d = useDesk()
+import type { Pane } from './Workspaces'
+export function App({ pane }: { pane: Pane }) {
+  const d = useDesk(pane)
   const [online, setOnline] = useState(navigator.onLine)
   useEffect(() => {
     const update = () => setOnline(navigator.onLine)
@@ -63,6 +64,7 @@ export function App() {
       window.removeEventListener('offline', update)
     }
   }, [])
+  if (!pane.visible) return null
   return (
     <div
       className={
@@ -110,7 +112,35 @@ export function App() {
             </>
           )}
           <div className="stretch" />
-          {!online && <span className="muted">网络已断开</span>}
+          {!online ? (
+            <span className="muted">网络已断开</span>
+          ) : (
+            !!d.recovery && (
+              <span className="muted" role="status">
+                正在恢复连接
+              </span>
+            )
+          )}
+          {d.connected && d.parallel && (
+            <>
+              <button
+                className="icon"
+                aria-label="并行新对话"
+                title="并行新对话 · Ctrl Alt T"
+                onClick={d.newTab}
+              >
+                <SquarePen size={17} />
+              </button>
+              <button
+                className="icon pop-window"
+                aria-label="在新窗口打开"
+                title="在新窗口打开"
+                onClick={d.openWindow}
+              >
+                <ArrowUpRight size={17} />
+              </button>
+            </>
+          )}
           {d.role === 'owner' ? (
             <button className="top-link" title="管理设备" onClick={() => d.modal('admin')}>
               <Monitor size={16} />
@@ -171,6 +201,7 @@ export function App() {
           </section>
         )}
         <div className="write-area">
+          {(!!d.queue.length || d.steering) && <Queue d={d} />}
           <Composer d={d} />
           {!d.chat ? (
             <div className="prompts">
@@ -218,7 +249,7 @@ export function App() {
             <div className="footnote">
               {d.native
                 ? (d.role === 'owner' ? '主机 Codex · ' : '本机执行 · ') +
-                  (d.mode === 'agent' ? '项目写入' : '只读模式')
+                  (d.mode === 'agent' ? (d.trusted ? '完全访问' : '项目写入') : '只读模式')
                 : '当前设备保存对话 · 文件修改需要确认'}
             </div>
           )}
@@ -227,13 +258,19 @@ export function App() {
           <footer className="statusbar">
             <button onClick={() => d.modal('device')}>
               <Monitor size={14} />
-              {d.role === 'owner' ? '主机 Codex' : d.native ? '本机连接器' : '浏览器工作区'}
+              {d.role === 'owner' ? '主机 Codex' : d.native ? '副机工作台' : '浏览器工作区'}
               <ChevronDown size={12} />
             </button>
             <span className="side-rule"></span>
-            <button onClick={() => d.modal('settings')}>
+            <button onClick={() => (d.canTrust ? d.changeAccess() : d.modal('settings'))}>
               <ShieldCheck size={14} />
-              {d.mode === 'agent' ? (d.native ? '按需审批' : '写入前确认') : '只读'}
+              {d.mode === 'agent'
+                ? d.native
+                  ? d.trusted
+                    ? '完全访问'
+                    : '按需审批'
+                  : '写入前确认'
+                : '只读'}
             </button>
             <div className="stretch" />
             <button title="快捷键" onClick={() => d.modal('shortcuts')}>
@@ -429,7 +466,7 @@ function Sidebar({ d }: { d: Desk }) {
         {!d.native && (
           <button className="side-button native-download" onClick={() => d.modal('download')}>
             <Download />
-            使用本机连接器
+            使用副机工作台
             <ArrowUpRight className="trailing" />
           </button>
         )}
@@ -494,6 +531,50 @@ export function Popup({
     </div>
   )
 }
+function Queue({ d }: { d: Desk }) {
+  return (
+    <section className="upcoming" aria-label="下一步">
+      {d.steering && (
+        <div>
+          {spin}
+          <span>正在补充 · {d.steering.draft}</span>
+        </div>
+      )}
+      {!!d.queue.length && (
+        <>
+          <div>
+            <strong>
+              {d.paused ? '队列已暂停' : '接下来'} · {d.queue.length}
+            </strong>
+            <div className="stretch" />
+            <button onClick={() => d.setPaused(!d.paused)} disabled={!d.connected}>
+              {d.paused ? '继续发送' : '暂停队列'}
+            </button>
+          </div>
+          {d.queue.map((item, i) => (
+            <div key={item.id}>
+              <span title={item.draft}>
+                {i + 1}. {item.draft || '分析附件'}
+                {item.files.length ? ' · ' + item.files.length + ' 个附件' : ''}
+              </span>
+              {i > 0 && (
+                <button onClick={() => d.earlier(i)} aria-label="上移消息" title="上移">
+                  <ArrowUp size={13} />
+                </button>
+              )}
+              <button onClick={() => d.editQueued(i)} aria-label="编辑排队消息" title="编辑">
+                <Pencil size={13} />
+              </button>
+              <button onClick={() => d.removeQueued(i)} aria-label="移除排队消息" title="移除">
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+    </section>
+  )
+}
 function Composer({ d }: { d: Desk }) {
   const [pop, setPop] = useState('')
   const file = useRef<HTMLInputElement>(null)
@@ -528,11 +609,22 @@ function Composer({ d }: { d: Desk }) {
       />
       {d.preparing && (
         <div className="activity" role="status">
-          {spin} 正在本机处理附件…
+          {spin} 正在本机处理附件{d.preparingInfo}
         </div>
       )}
-      {(!!d.picked.length || !!d.files.length) && (
+      {(!!d.picked.length || !!d.files.length || d.windowPick) && (
         <div className="attachments">
+          {d.windowPick && (
+            <button
+              onClick={d.clearWindow}
+              aria-label="移除本机窗口"
+              title={'仅本次任务 · ' + d.windowPick.title}
+            >
+              <Monitor size={14} />
+              <span>本次窗口 · {d.windowPick.title}</span>
+              <X size={13} />
+            </button>
+          )}
           {d.files.map((f, i) => (
             <button
               key={i}
@@ -559,15 +651,19 @@ function Composer({ d }: { d: Desk }) {
         value={d.draft}
         aria-label="任务描述"
         placeholder={
-          d.mode === 'plan'
-            ? '描述目标，先让 Codex 拟一份计划'
-            : d.mode === 'review'
-              ? '让 Codex 检查项目中的风险和问题'
-              : d.mode === 'ask'
-                ? '向 Codex 提问…'
-                : d.chat
-                  ? '继续描述要完成的任务…'
-                  : '向 Codex 描述任务，输入 / 选择操作'
+          d.busy
+            ? d.prefs.followup === 'steer' && d.canSteer
+              ? '补充当前任务，或点「排队」接着做…'
+              : '继续输入，下一轮会自动发送…'
+            : d.mode === 'plan'
+              ? '描述目标，先让 Codex 拟一份计划'
+              : d.mode === 'review'
+                ? '让 Codex 检查项目中的风险和问题'
+                : d.mode === 'ask'
+                  ? '向 Codex 提问…'
+                  : d.chat
+                    ? '继续描述要完成的任务…'
+                    : '向 Codex 描述任务，输入 / 选择操作'
         }
         maxLength={60000}
         onChange={(e) => {
@@ -583,11 +679,36 @@ function Composer({ d }: { d: Desk }) {
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && pop !== 'slash') {
+            const ctrl = e.ctrlKey || e.metaKey
+            if (!ctrl && d.prefs.sendShortcut === 'modifier') return
             e.preventDefault()
-            void d.submit()
+            if (d.busy && ctrl && d.prefs.sendShortcut !== 'modifier' && d.canSteer)
+              void d.submit(d.prefs.followup === 'steer' ? 'queue' : 'steer')
+            else void d.submit()
           }
         }}
       />
+      {d.busy && buttonReady && (
+        <div className="follow-options">
+          <span>
+            {d.prefs.followup === 'steer' && d.canSteer ? '回车补充当前任务' : '完成后依次发送'}
+          </span>
+          <div className="stretch" />
+          {d.parallel && (
+            <button
+              type="button"
+              disabled={!d.canSteer}
+              onClick={() => d.submit('steer')}
+              title="将纯文字立即加入正在运行的任务"
+            >
+              立即补充
+            </button>
+          )}
+          <button type="button" onClick={() => d.submit('queue')} className="primary">
+            排队发送
+          </button>
+        </div>
+      )}
       <div className="toolbar">
         <div className="control">
           <button
@@ -617,6 +738,48 @@ function Composer({ d }: { d: Desk }) {
                 <Puzzle />
                 技能与插件
               </button>
+              {d.hasWindows && d.connected && (
+                <>
+                  <button
+                    disabled={d.busy || d.windowBusy}
+                    onClick={() => {
+                      close()
+                      if (d.draft === '/') d.setDraft('')
+                      d.listWindows()
+                    }}
+                  >
+                    <Monitor /> 操作本机窗口
+                  </button>
+                  <button
+                    disabled={d.busy}
+                    onClick={() => {
+                      close()
+                      d.openLocal('terminal')
+                    }}
+                  >
+                    <Terminal /> 打开项目终端
+                  </button>
+                  <button
+                    disabled={d.busy}
+                    onClick={() => {
+                      close()
+                      d.openLocal('files')
+                    }}
+                  >
+                    <FolderOpen /> 在资源管理器中打开
+                  </button>
+                </>
+              )}
+              {!d.native && (
+                <button
+                  onClick={() => {
+                    close()
+                    d.modal('download')
+                  }}
+                >
+                  <Monitor /> 本机终端和桌面
+                </button>
+              )}
               <button onClick={() => d.modal('project')}>
                 <FolderPlus />
                 打开项目
@@ -660,6 +823,18 @@ function Composer({ d }: { d: Desk }) {
             </Popup>
           )}
         </div>
+        {d.canTrust && d.mode === 'agent' && (
+          <button
+            onClick={d.changeAccess}
+            disabled={!d.trusted && d.busy}
+            className={'combo trust-choice ' + (d.trusted ? 'trusted' : '')}
+            title={d.trusted ? '收回完全访问并停止当前自动任务' : '为此项目开启完全访问'}
+            aria-label={d.trusted ? '收回完全访问' : '设置完全访问'}
+          >
+            <ShieldCheck size={15} />
+            <span>{d.trusted ? '完全访问' : '按需审批'}</span>
+          </button>
+        )}
         <div className="stretch" />
         <div className="control model-wrap">
           <button className="combo model" onClick={() => toggle('model')}>
@@ -712,8 +887,8 @@ function Composer({ d }: { d: Desk }) {
           <button
             className="circle-button"
             disabled={!buttonReady}
-            title="发送任务"
-            aria-label="发送任务"
+            title={d.queue.length ? '加入排队' : '发送任务'}
+            aria-label={d.queue.length ? '加入排队' : '发送任务'}
             onClick={() => d.submit()}
           >
             <ArrowUp size={19} strokeWidth={2.5} />

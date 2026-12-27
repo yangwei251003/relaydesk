@@ -44,10 +44,104 @@ function Timer({ to }: { to: number }) {
     </>
   )
 }
+function SkillCatalog({ d }: { d: Desk }) {
+  const [query, setQuery] = useState('')
+  const [view, setView] = useState('')
+  const list = d.catalog
+  const selected = list?.find((x) => x.id === view)
+  const shown = list?.filter((x) =>
+    (x.name + ' ' + x.description).toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  const refresh = () => {
+    setView('')
+    d.setSkillPreview(undefined)
+    d.adminOp('skills')
+  }
+  useEffect(() => {
+    refresh()
+  }, [])
+  return (
+    <section className="skill-catalog">
+      <div className="row spaced">
+        <strong>可在副机选用 · {list?.filter((x) => x.enabled).length || 0} 项</strong>
+        <button className="text-button" onClick={refresh}>
+          <RefreshCw size={14} />
+          刷新
+        </button>
+      </div>
+      <p className="hint">
+        主机从个人技能目录筛选独立的 Markdown
+        指引。只启用你已核实、可以交给自己设备和模型的内容。副机按需选用，不会复制主机程序、插件登录或执行脚本。
+      </p>
+      {selected ? (
+        <div className="skill-reading">
+          <div className="row spaced">
+            <button className="text-button" onClick={() => setView('')}>
+              返回清单
+            </button>
+            <strong>{selected.name}</strong>
+          </div>
+          {d.skillPreview?.id === view ? (
+            <pre>{d.skillPreview.text}</pre>
+          ) : (
+            <p role="status">正在读取技能正文…</p>
+          )}
+          <button
+            className="primary"
+            disabled={!selected.enabled && d.skillPreview?.id !== view}
+            onClick={() => {
+              d.adminOp('setSkill', { id: view, enable: !selected.enabled })
+              setView('')
+            }}
+          >
+            {selected.enabled ? '停止提供此技能' : '允许副机选用'}
+          </button>
+        </div>
+      ) : (
+        <>
+          <input
+            aria-label="搜索主机技能"
+            placeholder="搜索主机技能"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="skill-choices">
+            {shown?.map((x) => (
+              <button
+                key={x.id}
+                onClick={() => {
+                  d.setSkillPreview(undefined)
+                  setView(x.id)
+                  d.adminOp('skillPreview', { id: x.id })
+                }}
+              >
+                <span>
+                  <strong>{x.name}</strong>
+                  <small>{x.description}</small>
+                </span>
+                <span className={x.enabled ? 'selected-skill' : ''}>
+                  {x.enabled ? '已启用' : '查看正文'}
+                </span>
+              </button>
+            ))}
+            {!list ? (
+              <p>正在读取主机技能…</p>
+            ) : !shown?.length ? (
+              <p className="hint">
+                没有匹配的独立技能。副机也可使用内置技能，或自行导入可信的 SKILL.md。
+              </p>
+            ) : null}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
 export function Admin({ d }: { d: Desk }) {
   const a = d.admin
-  const [tab, setTab] = useState<'devices' | 'logs' | 'quota'>('devices')
-  const [days, setDays] = useState(30)
+  const [tab, setTab] = useState<'devices' | 'logs' | 'quota' | 'skills'>('devices')
+  const [days, setDays] = useState(90)
   const [minutes, setMinutes] = useState(10)
   const [confirm, setConfirm] = useState('')
   const [expanded, expand] = useState(!!d.invite)
@@ -100,14 +194,15 @@ export function Admin({ d }: { d: Desk }) {
   )
   const pending = a.devices.filter((x) => x.status === 'pending')
   const live = list.filter((x) => x.online).length,
-    busy = list.filter((x) => x.active || x.uploading).length
+    busy = list.reduce((n, x) => n + (x.running || (x.active || x.uploading ? 1 : 0)), 0)
   const online = ['online', 'fixed'].includes(a.network)
   const local = a.network === 'local'
   const inv = d.invite
   const link = inv ? makeLink(a.endpoint, inv.code) : ''
   const cloud = a.endpoint.includes('#relay=')
   function row(dev: Device) {
-    const ask = confirm === dev.id
+    const extend = confirm === 'extend:' + dev.id
+    const ask = confirm === dev.id || extend
     return (
       <div className="device-item" key={dev.id}>
         <div className="device-pict">
@@ -117,38 +212,50 @@ export function Admin({ d }: { d: Desk }) {
         <div className="device-name">
           <strong>{dev.name}</strong>
           <span>
-            {dev.kind === 'web' ? '网页' : '连接器'} · {dev.id.slice(0, 6).toUpperCase()} ·{' '}
-            {dev.uploading
-              ? '正在上传'
-              : dev.active
-                ? dev.stopping
-                  ? '正在停止'
-                  : timeAgo(dev.since) + '开始'
-                : dev.status === 'paused'
-                  ? '已暂停'
-                  : dev.online
-                    ? dev.path === 'direct'
-                      ? '设备直连'
-                      : dev.path === 'relay'
-                        ? '加密中继'
-                        : '在线'
-                    : timeAgo(dev.seen) + '在线'}
+            {dev.kind === 'web' ? '网页' : '副机工作台'} · {dev.id.slice(0, 6).toUpperCase()} ·{' '}
+            {!!dev.windows && dev.windows > 1 && (
+              <>
+                {dev.windows} 个窗口 · {dev.running || 0} 项运行中 ·{' '}
+              </>
+            )}
+            {dev.recovering
+              ? '正在恢复连接'
+              : dev.uploading
+                ? '正在上传'
+                : dev.active
+                  ? dev.stopping
+                    ? '正在停止'
+                    : timeAgo(dev.since) + '开始'
+                  : dev.status === 'paused'
+                    ? '已暂停'
+                    : dev.online
+                      ? dev.path === 'direct'
+                        ? '设备直连'
+                        : dev.path === 'relay'
+                          ? '加密中继'
+                          : '在线'
+                      : timeAgo(dev.seen) + '在线'}
           </span>
           <small>
             {dev.turns} 次任务 · {dev.tokens.toLocaleString()} Tokens · {fmt(dev.until)} 到期
+            {dev.status === 'active' && dev.until < Date.now() + 89 * 86400000 && !ask && (
+              <button className="text-button" onClick={() => setConfirm('extend:' + dev.id)}>
+                延长授权
+              </button>
+            )}
           </small>
         </div>
         <div className="device-controls">
           {ask ? (
             <>
               <button
-                className="danger"
+                className={extend ? 'primary' : 'danger'}
                 onClick={() => {
-                  d.adminOp('revoke', { id: dev.id })
+                  d.adminOp(extend ? 'extend' : 'revoke', { id: dev.id })
                   setConfirm('')
                 }}
               >
-                确认撤销
+                {extend ? '确认延至 90 天' : '确认撤销'}
               </button>
               <button className="icon" title="取消" onClick={() => setConfirm('')}>
                 <X size={16} />
@@ -159,6 +266,7 @@ export function Admin({ d }: { d: Desk }) {
               {(dev.active || dev.uploading) && (
                 <button
                   className="secondary stop"
+                  title="停止这台设备所有工作台窗口的任务"
                   disabled={dev.stopping}
                   onClick={() => d.adminOp('stop', { id: dev.id })}
                 >
@@ -251,6 +359,9 @@ export function Admin({ d }: { d: Desk }) {
           </button>
           <button className={tab === 'quota' ? 'active' : ''} onClick={() => setTab('quota')}>
             订阅用量
+          </button>
+          <button className={tab === 'skills' ? 'active' : ''} onClick={() => setTab('skills')}>
+            副机技能
           </button>
           <button className={tab === 'logs' ? 'active' : ''} onClick={() => setTab('logs')}>
             安全记录
@@ -375,7 +486,7 @@ export function Admin({ d }: { d: Desk }) {
                       </output>
                       <p className="hint">
                         需要本机终端或 Git
-                        时，请将完整链接粘贴到那台电脑的「本机连接器」。每个邀请只能申请一次。
+                        时，请将完整链接粘贴到那台电脑的「副机工作台」。每个邀请只能申请一次。
                       </p>
                       <div className="row wrap">
                         <CopyButton text={link} label="复制邀请链接" />
@@ -409,6 +520,8 @@ export function Admin({ d }: { d: Desk }) {
               仅管理本工作台。暂停会中断运行中的任务，恢复后可以重连。撤销后需要重新配对。已产生的模型用量仍会计入订阅。
             </p>
           </>
+        ) : tab === 'skills' ? (
+          <SkillCatalog d={d} />
         ) : tab === 'quota' ? (
           <div className="quotas">
             <div className="row spaced">

@@ -45,7 +45,7 @@ function optionalStat(path) {
     throw new DeskError('访问此路径失败')
   }
 }
-function safePath(root, path, allowMissing = false) {
+export function safePath(root, path, allowMissing = false) {
   guard(typeof path === 'string' && path.length <= 600, '请使用项目相对路径')
   const parts = path.split('/')
   guard(parts.length <= 24 && parts.every(safeComponent), '不可访问敏感文件或项目以外的路径')

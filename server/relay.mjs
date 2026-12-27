@@ -62,10 +62,14 @@ export class CloudLink {
       this.cfg.privateKey,
       RelaySocket,
       (socket) => this.hub.attach(socket, 'relay'),
-      (ready) => {
+      (ready, reason, recovering) => {
         if (ready) {
           this.delay = 1500
           this.state('online')
+          return
+        }
+        if (recovering && this.enabled) {
+          this.state('starting')
           return
         }
         this.active = null
