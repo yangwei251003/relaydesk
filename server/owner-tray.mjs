@@ -18,7 +18,12 @@ export function ownerTray({ exe, getState, open, refresh, onStatus = () => {}, o
     waiting,
     restarts = 0
   function update() {
-    if (!closing && child?.stdin.writable) child.stdin.write(trayStatus(getState()) + '\n')
+    if (closing || !child?.stdin.writable) return
+    const state = getState()
+    // The administrator switched the service back to local-only. A
+    // temporary outage uses 'starting' or 'failed' and is not an opt-out.
+    if (state.network === 'local') child.stdin.write('cancel-recovery\n')
+    child.stdin.write(trayStatus(state) + '\n')
   }
   function launch() {
     if (closing) return

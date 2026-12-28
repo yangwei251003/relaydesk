@@ -1,12 +1,75 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-// The tray receives only a status code and three counts on its parent pipe.
-// It cannot read credentials, file names, invitations or task contents.
+// Per-process Windows Restart Manager support, enabled from the owner's
+// tray menu only. The fixed command line contains no grants or launch URLs.
+internal static class UpdateRestart {
+  internal const string Argument = "--resume-owner-after-update";
+  const uint NoCrash = 1, NoHang = 2;
+  const int NotRegistered = unchecked((int)0x80070490);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  static extern int RegisterApplicationRestart(string command, uint flags);
+  [DllImport("kernel32.dll", ExactSpelling=true)]
+  static extern int UnregisterApplicationRestart();
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  static extern int GetApplicationRestartSettings(IntPtr handle, StringBuilder cmd, ref uint size, out uint flags);
+
+  internal static bool AvailableProfile() {
+    // A custom data root or tunnel may exist only in the original shell.
+    foreach(string name in new[]{"RELAYDESK_HOME","RELAYDESK_ORIGIN","RELAYDESK_CLOUDFLARED"})
+      if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)))return false;
+    return true;
+  }
+  internal static ProcessStartInfo Owner(string runtime) {
+    var dir=new DirectoryInfo(runtime);
+    if(!String.Equals(dir.Name,"runtime",StringComparison.OrdinalIgnoreCase)||dir.Parent==null||
+       File.Exists(Path.Combine(dir.FullName,"client-only"))) return null;
+    string root=dir.Parent.FullName;
+    string exe=Path.Combine(root,"主机工作台.exe");
+    if(!File.Exists(exe)||!File.Exists(Path.Combine(root,"server","owner-session.mjs"))||
+       !File.Exists(Path.Combine(root,"scripts","launch.mjs"))||
+       !File.Exists(Path.Combine(dir.FullName,"node.exe"))) return null;
+    return new ProcessStartInfo(exe,"--no-open"){
+      UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=root
+    };
+  }
+  // Return null if the OS cannot confirm the requested setting.
+  internal static bool? Registered() {
+    uint size=1024, flags;
+    var args=new StringBuilder((int)size);
+    using(var process=Process.GetCurrentProcess()){
+      int result=GetApplicationRestartSettings(process.Handle,args,ref size,out flags);
+      if(result==NotRegistered)return false;
+      if(result==0 && args.ToString()==Argument && flags==(NoCrash|NoHang))return true;
+      return null;
+    }
+  }
+  internal static bool Change(bool enabled) {
+    if(enabled) {
+      if(RegisterApplicationRestart(Argument,NoCrash|NoHang)!=0)return false;
+      if(Registered()==true)return true;
+      UnregisterApplicationRestart();
+      return false;
+    }
+    return UnregisterApplicationRestart()==0 && Registered()==false;
+  }
+  internal static bool Resume(string[] args) {
+    if(args.Length!=1 || args[0]!=Argument || !AvailableProfile())return false;
+    var start=Owner(AppDomain.CurrentDomain.BaseDirectory);
+    if(start==null)return false;
+    using(var p=Process.Start(start))return p!=null && p.WaitForExit(42000) && p.ExitCode==0;
+  }
+}
+
+// The parent pipe carries status, three counts and local lifecycle signals.
+// It receives no credentials, project paths, invitations or task contents.
 public sealed class RelaydeskTray : ApplicationContext {
   [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -15,12 +78,34 @@ public sealed class RelaydeskTray : ApplicationContext {
   readonly ToolStripMenuItem status = new ToolStripMenuItem();
   readonly ToolStripMenuItem line = new ToolStripMenuItem();
   readonly ToolStripMenuItem devices = new ToolStripMenuItem();
+  readonly ToolStripMenuItem restart = new ToolStripMenuItem();
   readonly Control dispatcher = new Control();
   readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
   DateTime last = DateTime.UtcNow;
   DateTime clicked = DateTime.MinValue;
   string current;
   Icon picture;
+  bool supported;
+  const string RestartLabel="更新重启后恢复主机";
+
+  void SetRecovery(bool enable) {
+    try {
+      if(UpdateRestart.Change(enable)){
+        restart.Checked=enable;
+        restart.Text=RestartLabel+(enable?" · 已开启一次":"");
+        return;
+      }
+    }catch{}
+    MessageBox.Show("Windows 未能确认恢复设置。请退出并重新启动主机工作台，检查托盘状态。",
+      "Relaydesk 主机工作台",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+  }
+  void ToggleRecovery() {
+    if(restart.Checked){SetRecovery(false);return;}
+    if(!supported || !restart.Enabled)return;
+    if(MessageBox.Show("仅本次运行有效。若系统更新程序支持恢复应用，重新登录 Windows 后将尝试启动主机服务。已授权设备可重新连接。\n\n不会重放任务或生成新邀请。普通开关机或强制断电后，请手动启动主机工作台。\n\n允许本次恢复吗？",
+      "Relaydesk · "+RestartLabel,MessageBoxButtons.YesNo,MessageBoxIcon.Question,
+      MessageBoxDefaultButton.Button2)==DialogResult.Yes && restart.Enabled)SetRecovery(true);
+  }
 
   public static Icon Draw(Color badge) {
     using (Bitmap bmp = new Bitmap(48,48))
@@ -67,6 +152,7 @@ public sealed class RelaydeskTray : ApplicationContext {
       default: title="正在检查连接";path="正在连接主机服务";color=Color.Silver;break;
     }
     status.Text="Relaydesk  ·  "+title;
+    restart.Enabled=supported && (restart.Checked||state=="ready"||state=="idle");
     line.Text=path;
     devices.Text=online+" 台在线  ·  "+running+" 项运行"+(pending>0?"  ·  "+pending+" 待确认":"");
     Icon previous=picture;
@@ -83,6 +169,10 @@ public sealed class RelaydeskTray : ApplicationContext {
       string next;
       while((next=Console.ReadLine())!=null) {
         if(next=="quit")break;
+        if(next=="cancel-recovery"){
+          dispatcher.BeginInvoke(new Action(()=>{if(restart.Checked)SetRecovery(false);}));
+          continue;
+        }
         string state=next;
         dispatcher.BeginInvoke(new Action(()=>ShowState(state)));
       }
@@ -98,6 +188,13 @@ public sealed class RelaydeskTray : ApplicationContext {
     menu.Items.Add(new ToolStripSeparator());
     menu.Items.Add("打开主机管理台",null,(s,e)=>Command("open"));
     menu.Items.Add("重新检查连接",null,(s,e)=>Command("refresh"));
+    supported=UpdateRestart.AvailableProfile() && UpdateRestart.Owner(AppDomain.CurrentDomain.BaseDirectory)!=null;
+    if(supported) {
+      restart.Text=RestartLabel;
+      restart.ToolTipText="仅本次主机服务有效。需要 Windows 更新程序支持重新启动应用。";
+      restart.Click+=(s,e)=>ToggleRecovery();
+      menu.Items.Add(restart);
+    }
     icon.ContextMenuStrip=menu;
     icon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)Command("open");};
     ShowState("connecting 0 0 0");
@@ -113,9 +210,16 @@ public sealed class RelaydeskTray : ApplicationContext {
     dispatcher.Dispose();
     base.ExitThreadCore();
   }
-  [STAThread] public static void Main() {
+  [STAThread] public static void Main(string[] args) {
     SetProcessDPIAware();
     Application.EnableVisualStyles();
+    if(args.Length!=0){
+      if(args.Length==1 && args[0]==UpdateRestart.Argument) {
+        try{if(UpdateRestart.Resume(args))return;}catch{}
+        MessageBox.Show("更新后没有恢复主机。请用桌面快捷方式重新启动主机工作台。", "Relaydesk",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      }
+      return;
+    }
     Application.Run(new RelaydeskTray());
   }
 }
