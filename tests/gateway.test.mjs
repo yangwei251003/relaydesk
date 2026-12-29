@@ -1,3 +1,4 @@
+import { detectedTools } from '../server/tool-paths.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join, parse, resolve } from 'node:path'
@@ -241,7 +242,9 @@ test('host authentication finishes before local tool discovery and discovery nev
   assert(early.ready)
   const updated = await own.wait('deviceInfo', 15000)
   assert.equal(updated.info.scanning, false)
-  assert(updated.info.tools.every((name) => /^[a-z0-9]+$/.test(name)))
+  assert(
+    updated.info.tools.every((name) => detectedTools.includes(name) && /^[a-zA-Z0-9_+-]+$/.test(name)),
+  )
   assert.equal(updated.info.project, undefined)
   assert(
     own.history.findIndex((m) => m.type === 'environment') <
@@ -292,12 +295,14 @@ for (const kind of ['web', 'native']) {
     const { c, id, code } = await pair(kind)
     const ready = c.history.find((m) => m.type === 'ready')
     assert.equal(ready.kind, kind)
+    assert.equal(ready.nativeTools, kind === 'native' ? 1 : undefined)
     assert.equal(ready.device.id, id)
     assert.deepEqual(Object.keys(ready.device).sort(), ['id', 'name', 'until'])
     assert.deepEqual(Object.keys(ready).sort(), [
       'device',
       'kind',
       'models',
+      ...(kind === 'native' ? ['nativeTools'] : []),
       'parallel',
       'portable',
       'protocol',

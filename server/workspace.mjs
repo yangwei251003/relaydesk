@@ -19,6 +19,7 @@ import { join, relative, isAbsolute, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { setImmediate as yieldIO } from 'node:timers/promises'
 import { validateFolder, blocked } from './environment.mjs'
+import { MachineDirectory, machineVisible } from './machine-paths.mjs'
 import { createEntry } from './project.mjs'
 import { guard, secret, sha, DeskError } from './guards.mjs'
 const LIMIT = 500000
@@ -49,7 +50,10 @@ export function safePath(root, path, allowMissing = false) {
   guard(typeof path === 'string' && path.length <= 600, '请使用项目相对路径')
   const parts = path.split('/')
   guard(parts.length <= 24 && parts.every(safeComponent), '不可访问敏感文件或项目以外的路径')
-  guard(validateFolder(root) === root, '项目目录已变更，请重新打开')
+  if (root instanceof MachineDirectory) {
+    root.child(path, false, allowMissing)
+    root = root.path
+  } else guard(validateFolder(root) === root, '项目目录已变更，请重新打开')
   let target = root
   for (let n = 0; n < parts.length; n++) {
     target = join(target, parts[n])
@@ -75,10 +79,10 @@ export function safePath(root, path, allowMissing = false) {
     if (n === parts.length - 1) return { target, info }
   }
 }
-function readChecked(file, info, limit = LIMIT) {
+export function readChecked(file, info, limit = LIMIT) {
   guard(
     info?.isFile() && info.nlink === 1 && info.size <= limit,
-    '仅支持独立的 UTF-8 文本文件，最大 500 KB',
+    '仅支持独立的 UTF-8 文本文件，最大 ' + Math.round(limit / 1000) + ' KB',
   )
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
   try {
@@ -103,24 +107,49 @@ export function previewText(cwd, path) {
   return readChecked(target, info, 300000)
 }
 function list(root, path) {
-  let file = root
+  let file = root instanceof MachineDirectory ? root.check() : root
   if (path !== '') {
     const { target, info } = safePath(root, path)
     guard(info.isDirectory(), '此路径不是目录')
     file = target
-  } else guard(validateFolder(root) === root, '项目目录已变更')
+  } else if (!(root instanceof MachineDirectory)) guard(validateFolder(root) === root, '项目目录已变更')
   return readdirSync(file, { withFileTypes: true })
-    .filter((d) => safeComponent(d.name) && !d.isSymbolicLink() && (d.isFile() || d.isDirectory()))
+    .filter(
+      (d) =>
+        safeComponent(d.name) &&
+        (!(root instanceof MachineDirectory) || machineVisible(file, d.name)) &&
+        !d.isSymbolicLink() &&
+        (d.isFile() || d.isDirectory()),
+    )
     .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-    .slice(0, 350)
     .map((d) => ({ name: d.name, dir: d.isDirectory() }))
 }
 export async function inspectWorkspace(root, tool, a, signal) {
   signal?.throwIfAborted()
-  if (tool === 'project_tree') return list(root, a.path)
+  if (tool === 'project_tree') {
+    const all = list(root, a.path || '')
+    if (a.offset === undefined && all.length <= 350 && !a.page) return all
+    const offset = a.offset ?? 0
+    guard(Number.isSafeInteger(offset) && offset >= 0 && offset <= all.length, '无效的目录偏移量')
+    const entries = []
+    let size = 0
+    for (const item of all.slice(offset, offset + 350)) {
+      size += JSON.stringify(item).length + 1
+      if (size > 76000) break
+      entries.push(item)
+    }
+    const end = offset + entries.length
+    return {
+      entries,
+      total: all.length,
+      offset,
+      limited: end < all.length,
+      nextOffset: end < all.length ? end : null,
+    }
+  }
   if (tool === 'read_file') {
     const { target, info } = safePath(root, a.path)
-    const data = readChecked(target, info)
+    const data = readChecked(target, info, root instanceof MachineDirectory ? 16 * 1024 * 1024 : LIMIT)
     const at = a.offset === undefined ? 0 : a.offset
     guard(Number.isSafeInteger(at) && at >= 0 && at <= data.length, '读取位置无效')
     return {
@@ -133,55 +162,132 @@ export async function inspectWorkspace(root, tool, a, signal) {
     tool === 'find_text' && typeof a.query === 'string' && a.query.trim() && a.query.length <= 200,
     '仅能搜索 200 字内的文本',
   )
-  const dirs = [''],
+  const page = await searchPages(root, a, signal).next()
+  return page.value
+}
+
+// Keep a suspended iterator on the originating turn. A cursor is opaque and
+// cannot encode or change its root. Resume at the exact next line or entry.
+export async function* searchPages(root, a, signal) {
+  const byName = a.by === 'name'
+  guard(
+    typeof a.query === 'string' && a.query.trim() && a.query.length <= 200,
+    '仅能搜索 200 字内的文本',
+  )
+  const query = byName ? a.query.toLocaleLowerCase() : a.query
+  const queue = ['']
+  let scanned = 0,
+    visited = 0,
+    skipped = 0,
+    hits = [],
+    budget = 10 * 1024 * 1024,
+    until = Date.now() + 7000
+  function page(limited) {
+    const value = { hits, scanned, visited, skipped, limited }
     hits = []
-  let visited = 0,
-    scanned = 0,
+    scanned = visited = skipped = 0
     budget = 10 * 1024 * 1024
-  const until = Date.now() + 7000
-  while (dirs.length && scanned < 800 && budget > 0 && Date.now() < until && hits.length < 90) {
-    const dir = dirs.shift()
+    return value
+  }
+  while (queue.length) {
+    signal?.throwIfAborted()
+    const dir = queue.shift()
     let entries
     try {
       entries = list(root, dir)
-    } catch {
+    } catch (e) {
+      if (!dir) throw e
+      skipped++
       continue
     }
     for (const f of entries) {
       if (++visited % 12 === 0) await yieldIO()
       signal?.throwIfAborted()
-      if (scanned >= 800 || budget <= 0 || Date.now() >= until || hits.length >= 90) break
+      if (visited > 4000 || scanned >= 800 || budget <= 0 || Date.now() >= until || hits.length >= 80) {
+        yield page(true)
+        until = Date.now() + 7000
+      }
       const path = dir ? dir + '/' + f.name : f.name
-      if (f.dir) {
-        if (visited <= 3500 && dirs.length < 200) dirs.push(path)
+      if (path.length > 600 || path.split('/').length > 24) {
+        skipped++
         continue
       }
-      if (/\.(?:png|jpg|ico|zip|pdf|wasm|exe|bin|gif|webp|mp4|mp3|woff2?)$/i.test(path)) continue
+      if (f.dir) {
+        if (a.recursive !== false) {
+          if (queue.length < 10000) queue.push(path)
+          else skipped++
+        }
+      }
+      if (byName) {
+        scanned++
+        if (f.name.toLocaleLowerCase().includes(query)) hits.push({ path, dir: f.dir })
+        continue
+      }
+      if (f.dir) continue
+      if (/\.(?:png|jpg|ico|zip|pdf|wasm|exe|bin|gif|webp|mp4|mp3|woff2?)$/i.test(path)) {
+        skipped++
+        continue
+      }
       scanned++
+      let s
       try {
         const { target, info } = safePath(root, path)
-        if (info.size > budget || info.size > LIMIT) continue
-        budget -= info.size
-        const s = readChecked(target, info)
-        if (!s.includes(a.query)) continue
-        const lines = s.split(/\r?\n/)
-        for (let i = 0; i < lines.length && hits.length < 90; i++) {
-          const at = lines[i].indexOf(a.query)
-          if (at >= 0)
-            hits.push({ path, line: i + 1, text: lines[i].slice(Math.max(0, at - 100), at + 210) })
+        if (info.size > LIMIT) {
+          skipped++
+          continue
         }
-      } catch {}
+        if (info.size > budget) {
+          yield page(true)
+          until = Date.now() + 7000
+        }
+        signal?.throwIfAborted()
+        budget -= info.size
+        s = readChecked(target, info)
+      } catch {
+        signal?.throwIfAborted()
+        skipped++
+        continue
+      }
+      if (!s.includes(query)) continue
+      const lines = s.split(/\r?\n/)
+      for (let i = 0; i < lines.length; i++) {
+        const at = lines[i].indexOf(query)
+        if (at < 0) continue
+        if (hits.length >= 80 || Date.now() >= until) {
+          yield page(true)
+          until = Date.now() + 7000
+        }
+        signal?.throwIfAborted()
+        hits.push({ path, line: i + 1, text: lines[i].slice(Math.max(0, at - 100), at + 210) })
+      }
     }
   }
-  return {
-    hits,
-    scanned,
-    limited: !!dirs.length || budget <= 0 || scanned >= 800 || hits.length >= 90 || Date.now() >= until,
+  return page(false)
+}
+
+export class SearchBook {
+  jobs = new Map()
+  async read(root, args, signal) {
+    let cursor = args.cursor
+    let job
+    if (cursor) {
+      job = this.jobs.get(cursor)
+      guard(job, '搜索游标已失效，请重新开始')
+      this.jobs.delete(cursor)
+    } else job = searchPages(root, args, signal)
+    const { done, value } = await job.next()
+    signal.throwIfAborted()
+    if (done) return { ...value, nextCursor: null }
+    if (this.jobs.size >= 4) this.jobs.delete(this.jobs.keys().next().value)
+    cursor = secret(12)
+    this.jobs.set(cursor, job)
+    return { ...value, nextCursor: cursor }
   }
 }
 
 export function propose(root, tool, a) {
   guard(['write_file', 'replace_text', 'make_folder'].includes(tool), '不支持这项写入')
+  if (root instanceof MachineDirectory) root.child(a.path, true, true)
   const { target, info } = safePath(root, a.path, true)
   const folder = tool === 'make_folder'
   guard(!folder || !info, '同名文件或目录已存在')
@@ -208,6 +314,7 @@ export function propose(root, tool, a) {
 
 export function commitLocal(root, change) {
   const { path, folder, previous, next } = change
+  if (root instanceof MachineDirectory) root.child(path, true, true)
   const { target, info } = safePath(root, path, true)
   if (previous === null) {
     guard(!info, '文件已存在，未覆盖')

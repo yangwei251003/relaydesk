@@ -1,3 +1,4 @@
+import { placeName } from './Computer'
 import { useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   Archive,
@@ -193,11 +194,20 @@ export function App({ pane }: { pane: Pane }) {
           <section className="welcome">
             <Hero />
             <h1>{d.project ? '接下来做什么？' : '今天想做点什么？'}</h1>
-            <button className="project-invite" onClick={() => d.modal('project')}>
-              <FolderOpen size={17} />
-              {d.project?.name || '打开本机项目'}
-              <ChevronDown size={15} />
-            </button>
+            <div className="place-choices">
+              <button className="project-invite" onClick={() => d.modal('project')}>
+                <FolderOpen size={17} />
+                <span>{d.project?.name || '打开本机项目'}</span>
+                <ChevronDown size={15} />
+              </button>
+              {d.canComputer && (
+                <button className="project-invite" onClick={() => d.modal('computer')}>
+                  <Monitor size={16} />
+                  {d.computer ? '本机访问已开启' : '使用这台电脑'}
+                  <ChevronRight size={14} />
+                </button>
+              )}
+            </div>
           </section>
         )}
         <div className="write-area">
@@ -249,7 +259,13 @@ export function App({ pane }: { pane: Pane }) {
             <div className="footnote">
               {d.native
                 ? (__HOST_UI__ && d.role === 'owner' ? '主机 Codex · ' : '本机执行 · ') +
-                  (d.mode === 'agent' ? (d.trusted ? '完全访问' : '项目写入') : '只读模式')
+                  (d.mode === 'agent'
+                    ? d.computer
+                      ? '本机访问'
+                      : d.trusted
+                        ? '完全访问'
+                        : '项目写入'
+                    : '只读模式')
                 : d.mode !== 'agent'
                   ? '当前设备保存对话 · 只读模式'
                   : d.trusted
@@ -272,7 +288,13 @@ export function App({ pane }: { pane: Pane }) {
             <span className="side-rule"></span>
             <button onClick={() => (d.canTrust ? d.changeAccess() : d.modal('settings'))}>
               <ShieldCheck size={14} />
-              {d.mode === 'agent' ? (d.trusted ? '完全访问' : '按需审批') : '只读'}
+              {d.mode === 'agent'
+                ? d.computer
+                  ? '本机访问'
+                  : d.trusted
+                    ? '完全访问'
+                    : '按需审批'
+                : '只读'}
             </button>
             <div className="stretch" />
             <button title="快捷键" onClick={() => d.modal('shortcuts')}>
@@ -766,6 +788,17 @@ function Composer({ d }: { d: Desk }) {
                 <Puzzle />
                 技能与插件
               </button>
+              {d.canComputer && (
+                <button
+                  onClick={() => {
+                    close()
+                    d.modal('computer')
+                  }}
+                >
+                  <Monitor />
+                  本机访问与工具检测
+                </button>
+              )}
               {d.hasWindows && d.connected && (
                 <>
                   <button
@@ -856,11 +889,17 @@ function Composer({ d }: { d: Desk }) {
             onClick={d.changeAccess}
             disabled={!d.trusted && d.busy}
             className={'combo trust-choice ' + (d.trusted ? 'trusted' : '')}
-            title={d.trusted ? '收回完全访问并停止当前自动任务' : '为此项目开启完全访问'}
-            aria-label={d.trusted ? '收回完全访问' : '设置完全访问'}
+            title={
+              d.computer
+                ? '收回本机访问并停止任务'
+                : d.trusted
+                  ? '收回完全访问并停止当前自动任务'
+                  : '为此项目开启完全访问'
+            }
+            aria-label={d.computer ? '收回本机访问' : d.trusted ? '收回完全访问' : '设置完全访问'}
           >
             <ShieldCheck size={15} />
-            <span>{d.trusted ? '完全访问' : '按需审批'}</span>
+            <span>{d.computer ? '本机访问' : d.trusted ? '完全访问' : '按需审批'}</span>
           </button>
         )}
         <div className="stretch" />
@@ -932,16 +971,30 @@ function Composer({ d }: { d: Desk }) {
 function FilesPane({ d }: { d: Desk }) {
   const [expanded, set] = useState<string[]>([])
   const [changes, showChanges] = useState(false)
+  const [location, setLocation] = useState('')
+  const [address, setAddress] = useState('')
+  const root = d.computer ? location : ''
+  useEffect(() => {
+    if (!d.jump || !d.computer) return
+    set([])
+    setLocation(d.jump.path)
+    setAddress(d.jump.path)
+  }, [d.jump])
+  useEffect(() => {
+    setAddress(root)
+  }, [root])
   function refresh() {
-    void d.list()
+    void d.list(root)
     for (const path of expanded) void d.list(path)
     if (d.native) d.send({ type: 'git' })
   }
   useEffect(() => {
     set([])
     showChanges(false)
+    setLocation('')
+    if (d.native && d.connected && d.project) void d.list()
     if (d.native && d.connected && d.project) d.send({ type: 'git' })
-  }, [d.project?.id, d.connected])
+  }, [d.project?.id, d.connected, d.computer])
   const openChange = (path: string, state: string, dir: boolean) => {
     if (dir) {
       showChanges(false)
@@ -953,39 +1006,47 @@ function FilesPane({ d }: { d: Desk }) {
     if (state === '??') void d.showFile(path)
     else d.send({ type: 'gitDiff', path })
   }
-  const render = (path: string, depth: number): ReactNode =>
-    d.tree[path]?.map((e: TreeEntry) => {
-      const key = (path ? path + '/' : '') + e.name
-      const open = expanded.includes(key)
-      return (
-        <div key={key}>
-          <button
-            className="file-row"
-            title={key}
-            style={{ paddingLeft: 10 + depth * 15 }}
-            onClick={() => {
-              if (e.dir) {
-                set(open ? expanded.filter((x) => x !== key) : [...expanded, key])
-                if (!open) void d.list(key)
-              } else void d.showFile(key)
-            }}
-          >
-            {e.dir ? (
-              open ? (
-                <ChevronDown size={13} />
+  const render = (path: string, depth: number): ReactNode => (
+    <>
+      {d.tree[path]?.map((e: TreeEntry) => {
+        const key = (path ? path + '/' : '') + e.name
+        const open = expanded.includes(key)
+        return (
+          <div key={key}>
+            <button
+              className="file-row"
+              title={key}
+              style={{ paddingLeft: 10 + depth * 15 }}
+              onClick={() => {
+                if (e.dir) {
+                  set(open ? expanded.filter((x) => x !== key) : [...expanded, key])
+                  if (!open) void d.list(key)
+                } else void d.showFile(key)
+              }}
+            >
+              {e.dir ? (
+                open ? (
+                  <ChevronDown size={13} />
+                ) : (
+                  <ChevronRight size={13} />
+                )
               ) : (
-                <ChevronRight size={13} />
-              )
-            ) : (
-              <span className="spacer" />
-            )}
-            <FileIcon name={e.name} dir={e.dir} />
-            <span>{e.name}</span>
-          </button>
-          {open && render(key, depth + 1)}
-        </div>
-      )
-    })
+                <span className="spacer" />
+              )}
+              <FileIcon name={e.name} dir={e.dir} />
+              <span>{e.name}</span>
+            </button>
+            {open && render(key, depth + 1)}
+          </div>
+        )
+      })}
+      {d.more[path] != null && (
+        <button className="more-files" onClick={() => void d.list(path, d.project, d.more[path] || 0)}>
+          加载更多文件
+        </button>
+      )}
+    </>
+  )
   return (
     <aside className="files-pane">
       <div className="files-heading">
@@ -1057,11 +1118,74 @@ function FilesPane({ d }: { d: Desk }) {
         </>
       ) : (
         <>
+          {d.computer && (
+            <div className="computer-pane">
+              <Monitor size={15} />
+              <select
+                aria-label="浏览本机位置"
+                value={root}
+                onChange={(e) => {
+                  set([])
+                  setLocation(e.target.value)
+                  void d.list(e.target.value)
+                }}
+              >
+                {(root.includes('/') || root === '@project') && (
+                  <option value={root}>{root === '@project' ? '当前项目' : root}</option>
+                )}
+                {d.places.map((p) => (
+                  <option key={p} value={p === '@project' ? '' : p}>
+                    {placeName(p)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {d.computer && (
+            <form
+              className="local-address"
+              onSubmit={(e) => {
+                e.preventDefault()
+                d.browseLocal(address)
+              }}
+            >
+              {root.includes('/') && (
+                <button
+                  type="button"
+                  className="icon small"
+                  title="上一级"
+                  aria-label="上一级"
+                  onClick={() => d.browseLocal(root.slice(0, root.lastIndexOf('/')))}
+                >
+                  <ArrowUp size={14} />
+                </button>
+              )}
+              <input
+                aria-label="本机文件或目录路径"
+                value={address}
+                maxLength={3072}
+                placeholder="粘贴文件或目录路径"
+                onChange={(e) => setAddress(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="submit"
+                className="icon small"
+                title="前往"
+                aria-label="前往本机位置"
+                disabled={!address.trim()}
+              >
+                <ArrowUpRight size={14} />
+              </button>
+            </form>
+          )}
           <div className="file-head">
             <Folder size={15} />
-            <strong>{d.project?.name}</strong>
+            <strong title={root}>
+              {root ? (root.includes('/') ? root.split('/').at(-1) : placeName(root)) : d.project?.name}
+            </strong>
             <div className="stretch" />
-            {
+            {!root && (
               <button
                 className="icon small"
                 disabled={d.busy || d.opening || !d.authorized}
@@ -1071,17 +1195,17 @@ function FilesPane({ d }: { d: Desk }) {
               >
                 <FilePlus2 size={15} />
               </button>
-            }
+            )}
           </div>
           <div className="tree">
             {!d.authorized ? (
               <button className="secondary" onClick={() => d.chooseProject(d.project!)}>
                 重新授权文件夹
               </button>
-            ) : !d.tree[''] ? (
+            ) : !d.tree[root] ? (
               spin
-            ) : d.tree[''].length ? (
-              render('', 0)
+            ) : d.tree[root].length ? (
+              render(root, 0)
             ) : (
               <div className="subtle-empty">文件夹是空的</div>
             )}
@@ -1106,7 +1230,11 @@ function FilesPane({ d }: { d: Desk }) {
         )}
         <span>
           <LockKeyhole size={13} />
-          {d.project?.kind === 'private' ? '保存在本浏览器' : '当前电脑的项目目录'}
+          {d.computer
+            ? '本机访问已开启 · 可跨目录工作'
+            : d.project?.kind === 'private'
+              ? '保存在本浏览器'
+              : '当前电脑的项目目录'}
         </span>
       </div>
     </aside>

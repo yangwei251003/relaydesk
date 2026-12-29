@@ -1,6 +1,10 @@
 import { guard, safeMessage, secret, DeskError } from './guards.mjs'
 import { inspectWorkspace, propose, commitLocal } from './workspace.mjs'
-import { planCommand, executeCommand } from './commands.mjs'
+import { ComputerTurn } from './computer.mjs'
+import { LogBook, ProcessBook } from './machine-process.mjs'
+import { capabilities } from './machine-info.mjs'
+import { SearchBook } from './workspace.mjs'
+import { planCommand, executeCommand, excerpt } from './commands.mjs'
 import { pluginRequest, runPlugin } from './device-plugins.mjs'
 import { trackOutputs } from './project-files.mjs'
 
@@ -11,7 +15,17 @@ export class LocalTurn {
   pending = new Map()
   received = new Set()
   controller = new AbortController()
-  constructor({ cwd, mode, emit, send, tools = new Map(), trusted = false }) {
+  constructor({
+    cwd,
+    mode,
+    emit,
+    send,
+    tools = new Map(),
+    trusted = false,
+    locations,
+    images = false,
+    logs = new LogBook(),
+  }) {
     this.trusted = trusted === true && mode === 'agent'
     this.serial = Promise.resolve()
     this.tools = tools
@@ -19,6 +33,15 @@ export class LocalTurn {
     this.mode = mode
     this.emit = emit
     this.send = send
+    this.searches = new SearchBook()
+    this.processes = new ProcessBook(
+      logs,
+      (x) => {
+        if (this.active) this.emit(x)
+      },
+      this.controller.signal,
+    )
+    if (this.trusted && locations) this.computer = new ComputerTurn(this, locations, images)
   }
   get active() {
     return !this.controller.signal.aborted
@@ -27,8 +50,13 @@ export class LocalTurn {
     this.controller.abort()
     this.pending.clear()
   }
-  result(id, ok, text, answers) {
-    if (this.active) this.send({ type: 'answer', id, ok, text: text.slice(0, 96000), answers })
+  result(id, ok, text, answers, image) {
+    if (!this.active) return
+    if (text.length > 96000) {
+      ok = false
+      text = '结果超过传输限制，请缩小范围或分页查询'
+    }
+    this.send({ type: 'answer', id, ok, text, answers, ...(image ? { image } : {}) })
   }
   enableForPending(id) {
     const eligible = (job) => job && ['file', 'command', 'plugin'].includes(job.kind)
@@ -46,6 +74,7 @@ export class LocalTurn {
     return ids
   }
   offer(request, details, job) {
+    guard(this.active, '任务已停止')
     guard(this.pending.size < 10, '待确认的操作过多')
     const id = secret(20)
     this.pending.set(id, { ...job, remote: request.id })
@@ -154,6 +183,31 @@ export class LocalTurn {
       guard(x.kind === 'file', '未知的设备操作')
       const args = typeof x.args === 'string' ? JSON.parse(x.args) : x.args
       guard(args && typeof args === 'object' && !Array.isArray(args))
+      if (x.tool === 'get_capabilities') {
+        this.result(
+          x.id,
+          true,
+          JSON.stringify(
+            await capabilities(this.cwd, {
+              mode: this.mode,
+              tools: this.tools,
+              trusted: this.trusted,
+              locations: this.computer?.locations,
+              machine: !!this.computer,
+              checks: this.checks,
+            }),
+          ),
+        )
+        return
+      }
+      if (x.tool === 'read_command_log') {
+        this.result(x.id, true, JSON.stringify(this.processes.log(args)))
+        return
+      }
+      if (this.computer?.accepts(x.tool, args)) {
+        await this.computer.receive(x, x.tool, args)
+        return
+      }
       if (x.tool === 'read_attachment') {
         this.offer(x, { kind: 'file', tool: 'read_attachment', args }, { kind: 'attachment' })
         return
@@ -168,7 +222,10 @@ export class LocalTurn {
           type: 'localActivity',
           label: name + ' ' + String(args.path || args.query || '.').slice(0, 200),
         })
-        const value = await inspectWorkspace(this.cwd, x.tool, args, this.controller.signal)
+        const value =
+          x.tool === 'find_text'
+            ? await this.searches.read(this.cwd, args, this.controller.signal)
+            : await inspectWorkspace(this.cwd, x.tool, args, this.controller.signal)
         this.result(x.id, true, JSON.stringify(value))
         return
       }
@@ -227,7 +284,26 @@ export class LocalTurn {
       return
     }
     try {
-      if (item.kind === 'attachment') {
+      if (item.kind === 'computer') {
+        const result = await item.execute()
+        this.result(
+          item.remote,
+          true,
+          JSON.stringify(result.webReport || result),
+          undefined,
+          result.webReport ? result.image : undefined,
+        )
+      } else if (item.kind === 'document') {
+        guard(typeof m.text === 'string' && m.text.length <= 96000, '文档结果过长')
+        if (item.image)
+          guard(
+            typeof m.image === 'string' &&
+              m.image.length <= 3000000 &&
+              /^data:image\/(?:jpeg|png|webp);base64,[a-zA-Z0-9+/]+=*$/.test(m.image),
+            '无效的图片结果',
+          )
+        this.result(item.remote, true, m.text, undefined, item.image ? m.image : undefined)
+      } else if (item.kind === 'attachment') {
         guard(typeof m.text === 'string' && m.text.length <= 96000)
         this.result(item.remote, true, m.text)
       } else if (item.kind === 'input') {
@@ -261,22 +337,34 @@ export class LocalTurn {
         this.executing = true
         this.emit({ type: 'activity', label: '在本机执行 ' + item.plan.program })
         const outputs = trackOutputs(this.cwd)
+        const { id, log } = this.processes.allocate(this.cwd, item.plan.display)
         let outcome
         try {
-          outcome = await executeCommand(item.plan, this.controller.signal, (n) => {
-            this.emit({ type: 'activity', label: '本机执行中 · 已收到 ' + n + ' 个字符' })
-          })
+          outcome = await executeCommand(
+            item.plan,
+            this.controller.signal,
+            (n, tail) => {
+              this.emit({ type: 'localProgress', id, count: n, tail, program: item.plan.program })
+              this.emit({ type: 'activity', label: '本机执行中 · 已收到 ' + n + ' 个字符' })
+            },
+            log,
+          )
         } finally {
           const paths = outputs()
           if (this.active && paths.length) this.emit({ type: 'localOutputs', paths })
           this.executing = false
         }
         if (!this.active) return
-        this.emit({ type: 'command', command: item.plan.display, ...outcome })
+        this.emit({ type: 'command', id, command: item.plan.display, cwd: this.cwd, ...outcome })
         this.result(
           item.remote,
           outcome.code === 0,
-          JSON.stringify({ exitCode: outcome.code, output: outcome.output.slice(-28000) }),
+          JSON.stringify({
+            id,
+            exitCode: outcome.code,
+            output: excerpt(outcome.output, 28000),
+            length: log.text().length,
+          }),
         )
       } else throw new DeskError('未知的操作')
     } catch (e) {

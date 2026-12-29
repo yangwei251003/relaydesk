@@ -1,3 +1,4 @@
+import { ComputerPanel, LogPanel } from './Computer'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpen,
@@ -16,6 +17,7 @@ import {
   LockKeyhole,
   MonitorSmartphone,
   AppWindow,
+  Camera,
   Plus,
   Puzzle,
   RefreshCw,
@@ -60,6 +62,10 @@ export function Dialogs({ d }: { d: Desk }) {
     </Modal>
   )
   switch (d.dialog) {
+    case 'computer':
+      return d.canComputer ? <ComputerPanel d={d} /> : null
+    case 'commandLog':
+      return d.commandLog ? <LogPanel d={d} /> : null
     case 'connect': {
       const { url, code, name } = d.connection
       const local = d.native
@@ -450,6 +456,15 @@ export function Dialogs({ d }: { d: Desk }) {
                 </>
               )}
               <p className="hint">可直接输入本机路径，或在工作台中浏览。仅打开你信任的项目。</p>
+              {d.canComputer && !d.computer && (
+                <button className="choice slim" onClick={() => d.modal('computer')}>
+                  <Laptop />
+                  <span>
+                    使用这台电脑<small>跨目录读写或调用本机程序，无需先选项目</small>
+                  </span>
+                  <ChevronRight />
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -691,7 +706,7 @@ export function Dialogs({ d }: { d: Desk }) {
               <p>
                 选择后切换到执行模式。
                 {d.trusted
-                  ? '完全访问已开启，本次可直接操作选定窗口。'
+                  ? '已开启自动审批，本次可直接操作选定窗口。'
                   : '读取控件、点击或填写时会在此电脑上确认。'}
               </p>
             </div>
@@ -725,19 +740,51 @@ export function Dialogs({ d }: { d: Desk }) {
           ) : null}
           <div className="window-list">
             {d.windowList.map((x) => (
-              <button key={x.id} className="choice slim" onClick={() => d.pickWindow(x)}>
-                <AppWindow />
-                <span dir="auto">
-                  {x.title}
-                  <small>{x.program}</small>
-                </span>
-                <ChevronRight />
-              </button>
+              <div className="window-item" key={x.id}>
+                <button className="choice slim" disabled={d.windowBusy} onClick={() => d.pickWindow(x)}>
+                  <AppWindow />
+                  <span dir="auto">
+                    {x.title}
+                    <small>{x.program}</small>
+                  </span>
+                  <ChevronRight />
+                </button>
+                <button
+                  className="secondary preview-window"
+                  aria-label={'预览窗口截图 ' + x.program}
+                  title="仅在本机预览窗口截图"
+                  disabled={d.windowBusy}
+                  onClick={() => d.previewWindow(x)}
+                >
+                  <Camera size={16} />
+                </button>
+                {d.windowPreview?.id === x.id && (
+                  <div className="window-preview">
+                    <img src={'data:image/jpeg;base64,' + d.windowPreview.jpeg} alt="所选窗口截图" />
+                    <p>仅在本机预览。请先核对画面和隐私。加入附件后，发送任务时会把截图提交给模型。</p>
+                    <div className="row">
+                      <button className="secondary" onClick={() => d.previewWindow()}>
+                        丢弃
+                      </button>
+                      <button
+                        className="primary"
+                        disabled={d.preparing}
+                        onClick={() => {
+                          d.attachWindow()
+                          d.pickWindow(x)
+                        }}
+                      >
+                        添加截图并选用窗口
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             ))}
           </div>
           <p className="hint">
-            列表仅在本机显示。允许读取后，可见控件名称会经过主机发给模型。支持计算器、记事本、画图和部分
-            Office 等应用公开的辅助功能控件，不会截取全屏或接管鼠标。请避开含敏感信息的窗口。
+            选择窗口后，模型可读取其公开控件并尝试点击、展开菜单或填写空白输入框。支持部分编辑器、开发环境、Office、WPS
+            及系统应用，能力取决于具体窗口。相机按钮可单独预览该窗口。请避开含敏感信息的画面。
           </p>
         </>,
         <button className="secondary" onClick={d.close}>
@@ -899,7 +946,10 @@ export function Dialogs({ d }: { d: Desk }) {
             </div>
             <div>
               <strong>{d.project?.name}</strong>
-              <p>保存在当前浏览器，随此项目的新任务提供给模型。</p>
+              <p>由你在本机填写，随此项目的新任务提供给模型。清空后保存可移除笔记。</p>
+              {d.project?.memoryUpdated && (
+                <p>更新于 {new Date(d.project.memoryUpdated).toLocaleString()}</p>
+              )}
             </div>
           </div>
           <label className="field">
@@ -1004,8 +1054,10 @@ export function Dialogs({ d }: { d: Desk }) {
             <button className="choice slim" onClick={d.changeAccess}>
               <ShieldCheck />
               <span>
-                {d.trusted ? '收回完全访问' : '开启完全访问'}
-                <small>仅限本窗口、当前项目。断开后自动收回。</small>
+                {d.computer ? '收回本机访问' : d.trusted ? '收回完全访问' : '开启完全访问'}
+                <small>
+                  {d.computer ? '已允许跨目录读写和执行。' : '仅限本窗口、当前项目。断开后自动收回。'}
+                </small>
               </span>
               <ChevronRight />
             </button>
@@ -1091,7 +1143,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.3.0 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.4.0 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>
@@ -1166,6 +1218,18 @@ export function Dialogs({ d }: { d: Desk }) {
           </div>
           {d.native && d.role === 'client' && d.connected && (
             <>
+              {d.canComputer && (
+                <button className="choice slim" onClick={() => d.modal('computer')}>
+                  <Laptop />
+                  <span>
+                    本机访问与工具检测
+                    <small>
+                      {d.computer ? '已开启，可跨目录工作' : '查看访问范围，检测编译器与 SDK'}
+                    </small>
+                  </span>
+                  <ChevronRight />
+                </button>
+              )}
               {d.hasWindows && d.project?.path && (
                 <>
                   <button
@@ -1305,6 +1369,9 @@ export function Dialogs({ d }: { d: Desk }) {
             <li>
               在主机核对 6
               位数字并确认，回到这台电脑选择项目。可信项目可点「按需审批」，开启本窗口的完全访问。
+            </li>
+            <li>
+              若要跨文件夹工作，使用新版副机，点「使用这台电脑」或「＋」中的「本机访问与工具检测」，再点「开启本机访问」。在执行模式中输入你要处理的文件路径和任务。
             </li>
             <li>Windows 用户可点输入框旁的「＋」，选择「操作本机窗口」或「打开项目终端」。</li>
           </ol>

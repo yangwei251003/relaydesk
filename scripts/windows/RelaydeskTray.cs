@@ -64,7 +64,7 @@ internal static class UpdateRestart {
     if(args.Length!=1 || args[0]!=Argument || !AvailableProfile())return false;
     var start=Owner(AppDomain.CurrentDomain.BaseDirectory);
     if(start==null)return false;
-    using(var p=Process.Start(start))return p!=null && p.WaitForExit(42000) && p.ExitCode==0;
+    using(var p=Process.Start(start))return p!=null && p.WaitForExit(78000) && p.ExitCode==0;
   }
 }
 

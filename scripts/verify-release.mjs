@@ -28,7 +28,20 @@ function check(path, bytes) {
   )
     throw Error('Unexpected file ' + path)
   if (!/\.(?:png|exe|woff2)$/.test(path)) {
-    const text = Buffer.from(bytes).toString('utf8')
+    let text = Buffer.from(bytes).toString('utf8')
+    // Playwright 1.66.1 embeds two copies of a fictional proxy example in
+    // its API documentation. Only mask these exact examples in a verified
+    // upstream file. A changed bundle requires a fresh manual review.
+    if (path.endsWith('/node_modules/playwright-core/lib/coreBundle.js')) {
+      const digest = createHash('sha256').update(bytes).digest('hex')
+      const sample = 'http://' + 'user:password' + '@myproxy:3128'
+      if (
+        digest !== '25ccfd330316c795011c727fbdf4b1ebef6d63eb1f2fa02759c7e45eff94f873' ||
+        text.split(sample).length !== 3
+      )
+        throw Error('Review upstream Playwright coreBundle.js before release')
+      text = text.replaceAll(sample, '[Playwright proxy example]')
+    }
     const hit = privateData.findIndex((re) => re.test(text))
     if (hit !== -1) throw Error('Review sensitive pattern ' + hit + ' in ' + path)
   }
@@ -76,7 +89,9 @@ for (const name of ['Relaydesk-Windows-x64', 'Relaydesk-macOS-Linux']) {
       !common.includes(rel) &&
       !platform.includes(rel)
     ) {
-      if (Object.hasOwn(rtcFiles, rel)) {
+      if (rel.startsWith('node_modules/playwright-core/')) {
+        /* verified byte-for-byte by verifyClientFiles */
+      } else if (Object.hasOwn(rtcFiles, rel)) {
         if (!Buffer.from(rtcFiles[rel]).equals(bytes)) throw Error('Stale RTC file ' + rel)
       } else if (
         !/^node_modules\/(?:fflate|tweetnacl|ws)\//.test(rel) ||

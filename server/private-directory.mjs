@@ -61,7 +61,7 @@ export function protectDirectory(dir, allowed) {
     const result = execFileSync(psBinary(), ['-NoProfile', '-NonInteractive', '-Command', restrict], {
       env: { ...psEnv(), RELAYDESK_STATE: target },
       windowsHide: true,
-      timeout: 12000,
+      timeout: 28000,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     })

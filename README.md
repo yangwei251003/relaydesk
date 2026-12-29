@@ -2,11 +2,21 @@
 
 只在主机登录一次 Codex，在自己的其他电脑上打开项目、审阅变更、执行命令。手机或临时设备可以直接使用浏览器。授权、暂停、用量和撤销都在主机的管理台里。
 
-[打开网页工作台](https://yangwei251003.github.io/relaydesk/) · [下载与校验](https://github.com/yangwei251003/relaydesk/releases/latest) · [主机配置](docs/HOST.md) · [安全与隐私](SECURITY.md) · [功能对照](docs/CODEX-WORKFLOWS.md) · [验证记录](docs/VERIFICATION.md) · [更新记录](CHANGELOG.md)
+[打开网页工作台](https://yangwei251003.github.io/relaydesk/) · [下载与校验](https://github.com/yangwei251003/relaydesk/releases/latest) · [跨目录与本机程序](docs/LOCAL-COMPUTER.md) · [主机配置](docs/HOST.md) · [安全与隐私](SECURITY.md) · [功能对照](docs/CODEX-WORKFLOWS.md) · [验证记录](docs/VERIFICATION.md) · [更新记录](CHANGELOG.md)
 
 ![工作台首页，左侧是项目与本机对话，中间是任务输入区](docs/workspace.png)
 
 仅限本人使用，遵守 [OpenAI 账号规则](https://help.openai.com/en/articles/10471989-openai-account-sharing-policy)。这是独立开发的开源客户端。网站、源码和安装包不含作者的主机地址、账号、配对码或订阅。GitHub Pages 只提供网页，模型请求由你自己的主机接入。
+
+## 在副机上使用这台电脑
+
+主机和副机都升级到 1.4 后，在副机点 **使用这台电脑 → 开启本机访问**。已有对话可从 **＋ → 本机访问与工具检测** 进入，无需先建项目。仅访问公开网页时仍受浏览器文件权限限制。
+
+可以试试“在下载目录找到测试工程，核对编译器目标架构，在工程原位置编译，读回退出码和产物，再把报告写进文档目录。”文件运算和程序使用副机资源，模型需要的材料和工具结果会经过主机。
+
+[本机访问指南与实测方法](docs/LOCAL-COMPUTER.md) · [Windows x64 副机包](https://github.com/yangwei251003/relaydesk/releases/latest/download/Relaydesk-Windows-x64.zip)
+
+![已授权副机在当前项目外浏览文档，使用隔离的测试账户和示例文件](docs/computer.png)
 
 ## 用自己的第二台电脑
 
@@ -15,7 +25,7 @@ Windows 请选 **`Relaydesk-Windows-x64.zip`**，macOS 与 Linux 请选 **`Relay
 1. **主机**。启动主机工作台，在「设备管理」确认加密中继在线、官方 Codex 已登录。点「配对设备」生成一次性邀请。保持主机工作台后台运行，管理页可关闭。仅打开官方 Codex 客户端无法对外提供 Relaydesk 服务。
 2. **副机**。在 Windows 10 / 11 x64 上[下载副机便携包](https://github.com/yangwei251003/relaydesk/releases/latest/download/Relaydesk-Windows-x64.zip)，完整解压，双击「副机工作台.exe」。粘贴主机给出的完整邀请，点「连接主机」。执行组件已集成，无需另开连接器或登录 ChatGPT。只处理网页项目时，也可直接打开邀请或扫码。两种入口需分别配对，一次性码只能使用一次。
 3. **核对设备**。在两端核对 6 位数字，只有主机能确认。配对后使用当前设备的密钥重连。新邀请的默认授权期为 90 天，可选 1、7 或 30 天。主机可在有效期内延长授权。
-4. **副机本地执行**。点「打开本机项目」选现有目录或创建项目。点右上角设备名，再点「本机运行自检」。自检会在当前目录执行固定 Node.js 程序，创建、核对和清理一个临时文件，不调用模型。
+4. **按项目工作**。点「打开本机项目」选现有目录或创建项目。点右上角设备名，再点「本机运行自检」。自检会在当前目录执行固定 Node.js 程序，创建、核对和清理一个临时文件，不调用模型。
 5. **开始工作**。让模型创建一个小脚本，运行后把结果写进报告。点结果卡片预览、打开文件或打开所在目录。在执行模式中首次写入可直接点「允许并开启完全访问」，也可预先点「按需审批 → 开启完全访问」。授权只对**当前项目、当前窗口**有效。开发程序可能读写项目外文件或联网，请先阅读[权限说明](SECURITY.md)。
 
 ## 对话和任务
@@ -36,8 +46,10 @@ Windows 请选 **`Relaydesk-Windows-x64.zip`**，macOS 与 Linux 请选 **`Relay
 | 功能 | Windows 副机工作台 | 网页工作区 |
 | --- | --- | --- |
 | 项目和编辑 | 本机目录，支持新建文件与文件夹、项目树和结果卡 | 浏览器授权的目录、私有项目或导入的副本，可导出 ZIP |
+| 跨目录与程序 | 本机访问可按绝对路径读写、核对重复项、移动与恢复文件，按指定工作目录运行程序 | 仅在浏览器授权范围内工作 |
 | 开发工具 | 执行模式可用受支持的本机工具、Git 面板和项目终端 | 可为本窗口的可信项目一次授权自动写入，无法运行系统命令 |
-| 桌面 | 选择窗口后在当前任务调用支持的 UI Automation 控件 | 无 |
+| 桌面 | Windows 可查询软件、进程、显卡与设备，选定窗口后读取和操作可用控件或预览截图 | 无 |
+| 网页测试 | 可用独立浏览器验证指定本地开发站点的界面、错误和截图 | 无系统浏览器控制 |
 | 对话 | 多标签、独立窗口、追加、排队、项目记忆、历史与附件副本 | 同左，不同站点与不同浏览器配置各自保存 |
 | 管理权限 | 无 | 无 |
 
@@ -68,7 +80,7 @@ npm run build
 npm start
 ```
 
-副机运行 `npm run client`。主副机同步升级至 1.3 系列，已有网页刷新后可用新版。GitHub Pages 只提供静态网页。部署自己的主机请查看[配置步骤](docs/HOST.md)。
+副机运行 `npm run client`。跨目录访问需主副机同步升级至 1.4 或更新版本，已有网页刷新后可用新版。GitHub Pages 只提供静态网页。部署自己的主机请查看[配置步骤](docs/HOST.md)。
 
 ### 连接暂时中断时
 
@@ -92,6 +104,8 @@ flowchart LR
 管理台可以停止上传或运行、全部停止、暂停、恢复或撤销。已执行的操作与已产生的用量无法撤回。每台设备的 Tokens 按主机收到的官方事件统计，可能漏掉中断前未回报的消耗。订阅窗口包括官方客户端等其他来源，不能直接由 Tokens 换算。[官方订阅说明](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
 
 ## 开发与验证
+
+用 npm run test:computer 检查本地授权、跨目录和工具回传。可用 Chrome、Edge 或 Chromium 测试本机页面。npm run test:windows-ui 使用专属窗口验证 Windows 控件。
 
 ```sh
 npm run check

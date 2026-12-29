@@ -1,3 +1,4 @@
+import { release } from '../shared/release.mjs'
 // Local plugins are selected on the target. The model sees only the configured
 // tool names and descriptions. It cannot configure a server or supply argv.
 import { readFileSync, realpathSync, lstatSync, existsSync } from 'node:fs'
@@ -293,7 +294,7 @@ function stdio({ plugin, name, args, cwd }, signal) {
       params: {
         protocolVersion: '2025-11-25',
         capabilities: {},
-        clientInfo: { name: 'relaydesk', version: '1.3.0' },
+        clientInfo: { name: 'relaydesk', version: release },
       },
     })
   })

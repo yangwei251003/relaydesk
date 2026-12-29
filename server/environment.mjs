@@ -1,6 +1,6 @@
-import { access } from 'node:fs/promises'
-import { constants, lstatSync, existsSync, realpathSync, statSync, opendirSync } from 'node:fs'
-import { delimiter, join, resolve, parse, isAbsolute, relative } from 'node:path'
+import { discoverTools, toolsFor } from './tool-paths.mjs'
+import { lstatSync, existsSync, realpathSync, statSync, opendirSync } from 'node:fs'
+import { join, resolve, parse, isAbsolute, relative } from 'node:path'
 import { homedir, platform, arch, release } from 'node:os'
 import { sensitive as blocked, invalidName } from '../shared/paths.mjs'
 import { DeskError, guard } from './guards.mjs'
@@ -18,8 +18,8 @@ const system = [platform(), release(), arch()].join(' · ')
 let probe,
   toolCache,
   checkedAt = 0
-export function localEnvironment() {
-  return { os: system, tools: toolCache || [], scanning: !toolCache }
+export function localEnvironment(cwd) {
+  return { os: system, tools: toolCache ? toolsFor(toolCache, cwd) : [], scanning: !toolCache }
 }
 // A network mount or Windows paths inherited by WSL can make thousands of
 // synchronous existence checks block authentication, heartbeats and interrupts.
@@ -36,59 +36,6 @@ export function scanTools() {
       probe = null
     })
   return probe
-}
-async function discoverTools() {
-  const paths = [...new Set((process.env.PATH || '').split(delimiter).filter(isAbsolute))]
-  const exts = platform() === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']
-  const bins = [
-    'git',
-    'node',
-    'python',
-    'python3',
-    'npm',
-    'pnpm',
-    'bun',
-    'go',
-    'cargo',
-    'java',
-    'dotnet',
-    'docker',
-    'pwsh',
-    'bash',
-    'cmake',
-    'yarn',
-    'ruby',
-    'php',
-    'dart',
-    'flutter',
-    'uv',
-    'rustc',
-    'gcc',
-    'clang',
-    'make',
-  ]
-
-  const found = new Set(['node'])
-  let i = 0
-  async function worker() {
-    while (i < paths.length) {
-      const dir = paths[i++]
-      for (const name of bins) {
-        if (found.has(name)) continue
-        for (const ext of exts) {
-          try {
-            await access(join(dir, name + ext), constants.X_OK)
-            found.add(name)
-            break
-          } catch {
-            /* A tool is optional. */
-          }
-        }
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: 4 }, worker))
-  return bins.filter((x) => found.has(x))
 }
 export function validateFolder(raw) {
   guard(

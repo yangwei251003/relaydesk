@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -10,12 +10,16 @@ import { promisify } from 'node:util'
 import { WebSocket } from 'ws'
 import { validateFolder, localEnvironment, scanTools, listLocal } from './environment.mjs'
 import { guard, DeskError, same, safeMessage, secret, cleanName } from './guards.mjs'
+import { capabilities, machineLocations, verifyTools, machineInfo } from './machine-info.mjs'
+import { prepareTransfer, commitTransfer } from './machine-files.mjs'
+import { inspectWorkspace } from './workspace.mjs'
+import { LogBook } from './machine-process.mjs'
 import { LocalTurn } from './companion.mjs'
 import { createPeer } from './rtc.mjs'
 import { devicePlugins, selectPlugins } from './device-plugins.mjs'
 import { localSkills, selectedGuidance, previewText as readLocal } from './workspace.mjs'
 import { send, errorFrame, listen } from './wire.mjs'
-import { createEntry, describeProject, projectsRoot } from './project.mjs'
+import { createEntry, describeProject, projectsRoot, computerScratch } from './project.mjs'
 import { status, gitDiff } from './git.mjs'
 import { connectRelay, parseLink } from '../shared/transport.mjs'
 import { RelaySocket } from './relay-socket.mjs'
@@ -85,6 +89,7 @@ export class NativeSession {
     this.models = []
     this.bindings = new Map()
     this.retries = 0
+    this.logs = new LogBook()
     this.scope = secret(15)
     this.expires = setTimeout(() => ws.close(1008), 10000)
     this.alive = true
@@ -119,6 +124,90 @@ export class NativeSession {
       ready: this.owner || !!this.linked,
     })
     this.refreshTools()
+  }
+  revokeComputer() {
+    this.inventoryJob?.abort()
+    this.inventoryJob = undefined
+    this.locations = undefined
+    this.logs.clear()
+    this.computerId = this.owner ? undefined : secret(20)
+    this.scope = secret(15)
+  }
+  async computerAccess(m) {
+    guard(
+      !this.owner && this.linked && same(m.id, this.computerId) && m.scope === this.cwd,
+      '本机授权已更换，请重试',
+    )
+    if (m.enable !== true) {
+      this.workstation?.abort()
+      this.revokeComputer()
+      this.trusted = undefined
+      this.grantId = this.cwd ? secret(20) : undefined
+      if (this.queued) await this.receive({ type: 'stop' })
+      this.emit({
+        type: 'projectAccess',
+        scope: this.cwd,
+        id: this.grantId,
+        computerId: this.computerId,
+        enabled: false,
+      })
+      return
+    }
+    guard(this.advanced, '请先将主机升级至 1.4 或更高版本，再开启本机访问')
+    guard(
+      !this.queued && !this.choosing && !this.testing && !this.workstation && !this.locations,
+      '请先等待当前操作结束',
+    )
+    this.browsing?.abort()
+    const job = (this.workstation = new AbortController())
+    try {
+      const selected = this.cwd
+        ? null
+        : await folderRequest({ type: 'folder', path: computerScratch() }, job.signal)
+      const cwd = this.cwd || selected?.path
+      const locations = await machineLocations(cwd, job.signal)
+      guard(
+        !job.signal.aborted &&
+          this.alive &&
+          this.linked &&
+          m.scope === this.cwd &&
+          same(m.id, this.computerId) &&
+          validateFolder(cwd) === cwd,
+        '本机状态已改变，请重试',
+      )
+      this.revokeComputer()
+      this.grantId = secret(20)
+      this.locations = locations
+      this.trusted = cwd
+      if (selected) {
+        this.cwd = cwd
+        this.markers = selected.markers
+        this.bindings.clear()
+        this.emit({
+          type: 'folder',
+          keepDraft: true,
+          path: cwd,
+          name: selected.name,
+          entries: selected.entries,
+          access: this.grantId,
+          computerId: this.computerId,
+        })
+        this.emit({ type: 'deviceInfo', info: describeProject(cwd, this.markers) })
+        this.emit({ type: 'extensions', entries: [], lazy: true })
+      }
+      this.emit({
+        type: 'projectAccess',
+        scope: cwd,
+        id: this.grantId,
+        computerId: this.computerId,
+        enabled: true,
+        computer: true,
+        places: locations.labels(),
+        warning: locations.warning,
+      })
+    } finally {
+      if (this.workstation === job) this.workstation = undefined
+    }
   }
   async receive(m) {
     if (!this.auth) {
@@ -182,11 +271,126 @@ export class NativeSession {
       }
       return
     }
+    if (m.type === 'computerAccess') return this.computerAccess(m)
+    if (m.type === 'restoreFile') {
+      guard(
+        !this.owner &&
+          this.locations &&
+          this.cwd === m.scope &&
+          !this.queued &&
+          !this.workstation &&
+          !this.choosing,
+        '请在空闲的本机访问会话恢复文件',
+      )
+      const job = (this.workstation = new AbortController())
+      try {
+        const plan = prepareTransfer(this.locations, { operation: 'restore', path: m.path, id: m.id })
+        await commitTransfer(this.locations, plan, job.signal)
+        if (!job.signal.aborted) this.emit({ type: 'restored' })
+      } finally {
+        if (this.workstation === job) this.workstation = undefined
+      }
+      return
+    }
+    if (m.type === 'readLog') {
+      guard(!this.owner && this.cwd && this.cwd === m.scope)
+      this.emit({ type: 'commandLog', scope: this.cwd, ...this.logs.read(m.id, m.offset, m.query) })
+      return
+    }
+    if (m.type === 'localInventory') {
+      guard(
+        this.linked &&
+          !this.owner &&
+          this.locations &&
+          this.cwd === m.scope &&
+          process.platform === 'win32',
+        '请先在 Windows 副机开启本机访问',
+      )
+      guard(
+        ['apps', 'graphics', 'processes', 'devices', 'runtimes'].includes(m.topic) &&
+          typeof m.query === 'string' &&
+          m.query.length <= 90,
+        '请选择要检查的类别',
+      )
+      this.inventoryJob?.abort()
+      const job = (this.inventoryJob = new AbortController())
+      const held = this.locations
+      try {
+        const inventory = await machineInfo(
+          held,
+          { topic: m.topic, query: m.query, offset: m.offset },
+          job.signal,
+        )
+        if (this.alive && held === this.locations && !job.signal.aborted)
+          this.emit({
+            type: 'localInventory',
+            scope: this.cwd,
+            inventory,
+            query: m.query,
+            offset: m.offset,
+          })
+      } catch (e) {
+        if (!job.signal.aborted) throw e
+      } finally {
+        if (this.inventoryJob === job) this.inventoryJob = undefined
+      }
+      return
+    }
+    if (m.type === 'capabilities') {
+      guard(
+        !this.owner &&
+          m.scope === this.cwd &&
+          this.cwd &&
+          !this.testing &&
+          !this.workstation &&
+          !this.choosing,
+        '请先选择空闲的本机项目',
+      )
+      const job = (this.workstation = new AbortController())
+      try {
+        const cwd = this.cwd
+        const checks =
+          m.probe === true
+            ? await verifyTools(
+                cwd,
+                [
+                  'node',
+                  'git',
+                  'python',
+                  'python3',
+                  'dotnet',
+                  'gcc',
+                  'arm-none-eabi-gcc',
+                  'cmake',
+                  'ffmpeg',
+                ],
+                job.signal,
+              )
+            : undefined
+        const info = await capabilities(cwd, {
+          machine: !!this.locations,
+          trusted: !!this.trusted,
+          locations: this.locations,
+          checks,
+        })
+        const system = this.locations
+          ? await machineInfo(this.locations, { topic: 'system' }, job.signal)
+          : undefined
+        if (!job.signal.aborted && this.linked && this.cwd === cwd)
+          this.emit({ type: 'capabilities', scope: cwd, info, system })
+      } finally {
+        if (this.workstation === job) this.workstation = undefined
+      }
+      return
+    }
     if (m.type === 'projectAccess') {
       guard(
         !this.owner && this.cwd && this.cwd === m.scope && !this.choosing && !this.testing,
         '请先在副机选择本机项目',
       )
+      if (this.locations && m.enable !== true)
+        return this.computerAccess({ id: this.computerId, scope: this.cwd, enable: false })
+      guard(!this.locations && !this.workstation, '本机访问状态已更换')
       let handled
       if (m.enable === true) {
         guard(
@@ -230,7 +434,7 @@ export class NativeSession {
       send(this.remote, { type: 'steer', id: m.id, run: m.run, trace: this.queued.trace, text: m.text })
       return
     }
-    if (m.type === 'windowList' || m.type === 'localApp') {
+    if (m.type === 'windowList' || m.type === 'windowPreview' || m.type === 'localApp') {
       guard(
         !this.owner &&
           this.windows &&
@@ -249,6 +453,11 @@ export class NativeSession {
           const items = await this.windows.list(controller.signal)
           if (this.linked && !controller.signal.aborted)
             this.emit({ type: 'windowList', items, scope: this.cwd })
+        } else if (m.type === 'windowPreview') {
+          guard(this.linked, '请先连接主机')
+          const jpeg = await this.windows.preview(m.id, controller.signal)
+          if (this.linked && !controller.signal.aborted)
+            this.emit({ type: 'windowPreview', id: m.id, scope: this.cwd, jpeg })
         } else {
           await openProjectApp(this.cwd, m.app)
           this.emit({ type: 'localApp', app: m.app })
@@ -266,7 +475,8 @@ export class NativeSession {
       this.windows?.clear()
       this.imageWriter.cancel()
       this.cwd = this.trusted = this.grantId = this.markers = undefined
-      this.scope = secret(15)
+      this.revokeComputer()
+      this.emit({ type: 'computerReady', id: this.computerId })
       this.bindings.clear()
       this.runner?.bindings.clear()
       return
@@ -314,9 +524,10 @@ export class NativeSession {
       this.markers = selected.markers
       this.trusted = undefined
       this.grantId = this.owner ? undefined : secret(20)
-      this.scope = secret(15)
+      this.revokeComputer()
       this.emit({
         type: 'folder',
+        computerId: this.computerId,
         path: cwd,
         name: selected.name,
         entries: selected.entries,
@@ -385,9 +596,50 @@ export class NativeSession {
       })
       return
     }
+    if (m.type === 'browseLocal') {
+      guard(
+        this.linked &&
+          !this.owner &&
+          this.locations &&
+          this.cwd &&
+          this.cwd === m.scope &&
+          typeof m.path === 'string',
+        '请先开启本机访问',
+      )
+      const locations = this.locations
+      const target = locations.resolve(m.path.trim())
+      const alias = locations.label(target)
+      if (locations !== this.locations || !this.alive) return
+      if (lstatSync(target).isDirectory()) {
+        const listing = await inspectWorkspace(locations.directory(target), 'project_tree', {
+          page: true,
+          path: '',
+          offset: 0,
+        })
+        if (this.locations === locations)
+          this.emit({ type: 'list', scope: this.cwd, path: alias, jump: true, ...listing })
+      } else {
+        const { root, path } = locations.file(target)
+        this.emit({ ...previewItem(root, path), path: alias, scope: this.cwd })
+      }
+      return
+    }
     if (m.type === 'list') {
       guard(this.cwd)
-      this.emit({ type: 'list', path: m.path, entries: listLocal(this.cwd, m.path) })
+      if (m.page === true) {
+        guard(m.scope === this.cwd && typeof m.path === 'string', '目录已切换')
+        const external = this.locations && /^(?:[a-z]:[\\/]|\/|@)/i.test(m.path)
+        const root = external ? this.locations.directory(m.path) : this.cwd
+        const scope = this.cwd,
+          held = this.locations
+        const result = await inspectWorkspace(root, 'project_tree', {
+          page: true,
+          path: external ? '' : m.path,
+          offset: m.offset ?? 0,
+        })
+        if (this.cwd === scope && held === this.locations)
+          this.emit({ type: 'list', scope, path: m.path, ...result })
+      } else this.emit({ type: 'list', path: m.path, entries: listLocal(this.cwd, m.path) })
       return
     }
     if (m.type === 'git' || m.type === 'gitDiff') {
@@ -402,12 +654,18 @@ export class NativeSession {
     }
     if (m.type === 'read') {
       guard(this.cwd)
-      this.emit(previewItem(this.cwd, m.path))
+      if (this.locations && typeof m.path === 'string' && /^(?:[a-z]:[\\/]|\/|@)/i.test(m.path)) {
+        const { root, path } = this.locations.file(m.path)
+        this.emit({ ...previewItem(root, path), path: m.path, scope: this.cwd })
+      } else this.emit(previewItem(this.cwd, m.path))
       return
     }
     if (m.type === 'openLocalFile') {
       guard(this.cwd && m.scope === this.cwd && !this.choosing, '请先选择对应的本机项目')
-      await openItem(this.cwd, m.path, m.action)
+      if (this.locations && typeof m.path === 'string' && /^(?:[a-z]:[\\/]|\/|@)/i.test(m.path)) {
+        const { root, path } = this.locations.file(m.path)
+        await openItem(root, path, m.action)
+      } else await openItem(this.cwd, m.path, m.action)
       this.emit({ type: 'fileOpened', action: m.action })
       return
     }
@@ -457,17 +715,21 @@ export class NativeSession {
       mode,
       grant,
     )
+    const computer =
+      this.advanced && mode === 'agent' && this.locations && this.trusted === this.cwd && !m.task.image
+        ? this.locations
+        : undefined
     const skill = selectedGuidance(
       skills,
       this.bindings,
       [m.task.skill, guidance].filter(Boolean).join('\n'),
     )
-    const info = localEnvironment()
+    const info = localEnvironment(this.cwd)
     const hint =
       'Local runtime: ' +
       info.os +
-      '; detected tools: ' +
-      [...new Set(['node', ...info.tools])].join(', ') +
+      '; candidate tools (verify by running before claiming readiness): ' +
+      info.tools.join(', ') +
       '.'
     const task = {
       chat,
@@ -483,6 +745,8 @@ export class NativeSession {
       portable: m.task.portable,
       image: m.task.image === true,
       plugins: tools.size > 0,
+      nativeTools: this.advanced ? 1 : undefined,
+      computer: computer && this.advanced ? true : undefined,
       memory: [hint, typeof memory === 'string' ? memory : ''].filter(Boolean).join('\n'),
     }
     const turn = (this.queued = new LocalTurn({
@@ -490,6 +754,12 @@ export class NativeSession {
       mode,
       trusted: !!this.cwd && this.trusted === this.cwd && mode === 'agent' && !task.image,
       tools,
+      locations: computer,
+      images:
+        this.advanced &&
+        (this.models.find((x) => x.id === model) || this.models.find((x) => x.default) || this.models[0])
+          ?.images === true,
+      logs: this.logs,
       emit: (x) => this.emit(x),
       send: (x) => {
         if (this.queued === turn && this.linked && turn.active) send(this.remote, x)
@@ -607,10 +877,14 @@ export class NativeSession {
           this.opts.save?.(this.resume)
           this.models = x.models
           this.parallel = x.parallel === true
+          this.advanced = x.nativeTools === 1
+          this.computerId = secret(20)
           if (x.receiptHeartbeat === true) remote.useReceiptHeartbeat?.()
           this.emit({
             type: 'ready',
             kind: 'native',
+            computerId: this.computerId,
+            advanced: this.advanced,
             device: x.device,
             models: x.models,
             parallel: this.parallel,
@@ -668,6 +942,8 @@ export class NativeSession {
   }
   unlink(forget = false, reason = '已断开主机', recover = false) {
     this.imageWriter.cancel()
+    this.revokeComputer()
+    this.advanced = false
     this.trusted = undefined
     this.grantId = undefined
     this.workstation?.abort()

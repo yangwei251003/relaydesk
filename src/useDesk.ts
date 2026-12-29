@@ -1,3 +1,4 @@
+import { localDocument } from './localDocument'
 import { useEffect, useRef, useState } from 'react'
 import { Channel, entry, invited, hasSaved, localMode, cleanLink, openAdmin } from './connection'
 import { loadAll, loadChat, put, remove, localGet, localSet, cleanError } from './data'
@@ -137,6 +138,28 @@ export function useDesk(pane: Pane) {
   const [hasWindows, setHasWindows] = useState(false)
   const [projectsRoot, setProjectsRoot] = useState('')
   const [trusted, setTrusted] = useState(false)
+  const [computerId, setComputerId] = useState('')
+  const [computer, setComputer] = useState(false)
+  const [computerBusy, setComputerBusy] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
+  const [places, setPlaces] = useState<string[]>([])
+  const [capabilities, setCapabilities] = useState<Wire>()
+  const [liveLog, setLiveLog] = useState<Wire>()
+  const [commandLog, setCommandLog] = useState<Wire>()
+  const [inventory, setInventory] = useState<Wire>()
+  const [jump, setJump] = useState<{ path: string }>()
+  const [more, setMore] = useState<Record<string, number | null>>({})
+  function clearComputer() {
+    setComputer(false)
+    setComputerBusy(false)
+    setCapabilities(undefined)
+    setCommandLog(undefined)
+    setLiveLog(undefined)
+    setPlaces([])
+    setJump(undefined)
+    setInventory(undefined)
+    setMore({})
+  }
   // Never trust a flag in a task or in saved history. Match a live directory
   // handle and a paired socket in this tab only, including after async work.
   const webGrant = useRef<
@@ -145,6 +168,7 @@ export function useDesk(pane: Pane) {
   function resetAccess() {
     webGrant.current = undefined
     setTrusted(false)
+    clearComputer()
   }
   function matchesGrant(p: Project) {
     const g = webGrant.current
@@ -176,6 +200,7 @@ export function useDesk(pane: Pane) {
   const [windowList, setWindowList] = useState<WindowChoice[]>([])
   const [windowPick, setWindowPick] = useState<WindowChoice>()
   const [windowBusy, setWindowBusy] = useState(false)
+  const [windowPreview, setWindowPreview] = useState<{ id: string; jpeg: string }>()
   const [windowError, setWindowError] = useState('')
   const [files, setFiles] = useState<DataFile[]>([])
   const runFiles = useRef(new Map<string, DataFile>())
@@ -316,7 +341,32 @@ export function useDesk(pane: Pane) {
     if (!__HOST_UI__ || !channel.owner || !native) return
     send({ type: 'admin', action, ...fields })
   }
+  const canComputer = native && connected && role === 'client' && !!computerId
+  function toggleComputer() {
+    if (!canComputer || !advanced || computerBusy || (!computer && (busy || queue.length || opening)))
+      return
+    if (computer && busy) {
+      stopping.current = true
+      setPaused(true)
+    }
+    if (send({ type: 'computerAccess', id: computerId, scope: project?.path, enable: !computer })) {
+      setComputerBusy(true)
+      if (computer) close()
+    }
+  }
+  function probeTools() {
+    if (!canComputer || !project?.path || busy || computerBusy) return
+    if (send({ type: 'capabilities', scope: project.path, probe: true })) setComputerBusy(true)
+  }
+  function readLog(id: string, offset = 0, query = '') {
+    if (native && connected && project?.path)
+      send({ type: 'readLog', id, offset, query, scope: project.path })
+  }
   function changeAccess() {
+    if (computer) {
+      toggleComputer()
+      return
+    }
     if (!connected || !project) return
     if (!native && project.folder) {
       if (matchesGrant(project)) {
@@ -383,6 +433,7 @@ export function useDesk(pane: Pane) {
     lastSnapshot.current = 0
     setBusy(false)
     setBusyText('')
+    setLiveLog(undefined)
     setApproval(undefined)
     activeRun.current = ''
     runFiles.current.clear()
@@ -443,11 +494,11 @@ export function useDesk(pane: Pane) {
   function updateTree(path: string, entries: TreeEntry[]) {
     setTree((old) => ({ ...old, [path]: entries }))
   }
-  async function list(path = '', p = currentProject.current) {
+  async function list(path = '', p = currentProject.current, offset = 0) {
     if (!p) return
     try {
       if (p.kind === 'native') {
-        send({ type: 'list', path })
+        send({ type: 'list', path, offset, scope: p.path, page: true })
         return
       }
       const data = await fs.list(p.folder!, path)
@@ -498,7 +549,7 @@ export function useDesk(pane: Pane) {
       send({ type: 'openLocalFile', action, scope: project.path, path })
     else void showFile(path)
   }
-  function startProject(p: Project) {
+  function startProject(p: Project, keepDraft = false) {
     if (!native && !matchesGrant(p)) resetAccess()
     clearWindow()
     const next = [p, ...projects.filter((x) => x.id !== p.id)]
@@ -521,6 +572,10 @@ export function useDesk(pane: Pane) {
       setPicked([])
       setDraft('')
       setFiles([])
+      close()
+    } else if (keepDraft) {
+      setActive('')
+      setMode('agent')
       close()
     } else resetChat()
     if (p.folder) void list('', p)
@@ -553,7 +608,12 @@ export function useDesk(pane: Pane) {
   }
   async function saveMemory(memory: string, recall: boolean) {
     if (!project || memory.length > 5000) return
-    const next = { ...project, memory: memory.trim(), recall }
+    const next = {
+      ...project,
+      memory: memory.trim(),
+      memoryUpdated: memory.trim() ? Date.now() : undefined,
+      recall,
+    }
     try {
       await put('projects', next)
       setProjects((items) => items.map((x) => (x.id === next.id ? next : x)))
@@ -950,6 +1010,7 @@ export function useDesk(pane: Pane) {
     setPicked((v) => v.filter((a) => a.id !== x.id))
   }
   function clearWindow() {
+    setWindowPreview(undefined)
     setWindowPick(undefined)
     setWindowList([])
     setWindowBusy(false)
@@ -1023,6 +1084,13 @@ export function useDesk(pane: Pane) {
     }
     try {
       const args = typeof m.args === 'string' ? JSON.parse(m.args) : m.args
+      if (m.tool === 'local_document' && native && run) {
+        const result = await localDocument(args)
+        if (run === activeRun.current && key === currentRun.current && !stopping.current) {
+          send({ type: 'answer', id: m.id, ok: true, ...result })
+        }
+        return
+      }
       if (m.tool === 'read_attachment' && run) {
         const result = attachmentChunk(runFiles.current, args)
         const label = (args.query ? '检索附件 ' : '分段读取 ') + runFiles.current.get(args.key)?.name
@@ -1469,6 +1537,7 @@ export function useDesk(pane: Pane) {
         'started',
         'activity',
         'localActivity',
+        'localProgress',
         'message',
         'delta',
         'command',
@@ -1598,6 +1667,16 @@ export function useDesk(pane: Pane) {
           }
         }
         break
+      case 'windowPreview':
+        if (
+          native &&
+          m.scope === currentProject.current?.path &&
+          windowList.some((x) => x.id === m.id)
+        ) {
+          setWindowBusy(false)
+          setWindowPreview({ id: m.id, jpeg: m.jpeg })
+        }
+        break
       case 'windowList':
         if (native && m.scope === currentProject.current?.path) {
           setWindowList(m.items)
@@ -1641,6 +1720,10 @@ export function useDesk(pane: Pane) {
         modal('connect')
         break
       case 'ready':
+        if (native) {
+          setComputerId(m.computerId || '')
+          setAdvanced(m.advanced === true)
+        }
         setRecovery('')
         availableSkills(m.portable)
         setParallel(m.parallel === true)
@@ -1687,10 +1770,58 @@ export function useDesk(pane: Pane) {
           setBusyText('加密传输中 · 剩余 ' + Math.ceil(m.remaining / 1024) + ' KB')
         }
         break
+      case 'computerReady':
+        if (native) setComputerId(m.id || '')
+        break
+      case 'localInventory':
+        if (native && computer && m.scope === currentProject.current?.path)
+          setInventory({ ...m.inventory, offset: m.offset, query: m.query })
+        break
+      case 'capabilities':
+        if (native && m.scope === currentProject.current?.path) {
+          setCapabilities(m)
+          setComputerBusy(false)
+        }
+        break
+      case 'commandLog':
+        if (native && m.scope === currentProject.current?.path) {
+          setCommandLog(m)
+          modal('commandLog')
+        }
+        break
+      case 'localProgress':
+        if (native && activeRun.current && !stopping.current) {
+          setLiveLog(m)
+          setBusyText('本机执行中 · ' + m.program)
+        }
+        break
+      case 'recycled':
+        if (native && activeRun.current)
+          append({ role: 'activity', text: '已移入恢复目录 · ' + m.path, undo: m.undo })
+        break
+      case 'restored':
+        notify('已恢复原文件并核实内容')
+        void list()
+        break
       case 'projectAccess':
         if (role === 'client' && native && m.scope === currentProject.current?.path) {
           setAccessId(m.id)
           setTrusted(!!m.enabled)
+          if (m.computerId) setComputerId(m.computerId)
+          setComputerBusy(false)
+          if (m.computer) {
+            setComputer(true)
+            setPlaces(m.places || [])
+            setMode('agent')
+            setCapabilities(undefined)
+            close()
+          } else if (computer || m.computerId) {
+            clearComputer()
+            setTree((prev) =>
+              Object.fromEntries(Object.entries(prev).filter(([key]) => !key.startsWith('@'))),
+            )
+            setPreview(undefined)
+          }
           if (m.enabled && Array.isArray(m.handled) && m.handled.length) {
             waiting.current = waiting.current.filter((x) => !m.handled.includes(x.id))
             if (approval && m.handled.includes(approval.id)) {
@@ -1700,7 +1831,13 @@ export function useDesk(pane: Pane) {
               void requestNext()
             }
           }
-          notify(m.enabled ? '完全访问已开启 · 仅限本窗口和当前项目' : '已恢复逐项审批')
+          notify(
+            m.computer
+              ? m.warning || '已开启本机访问 · 仅限本窗口'
+              : m.enabled
+                ? '完全访问已开启 · 仅限本窗口和当前项目'
+                : '已恢复逐项审批',
+          )
         }
         break
       case 'folders':
@@ -1712,19 +1849,25 @@ export function useDesk(pane: Pane) {
         break
       case 'folder': {
         exitBrowse()
+        clearComputer()
+        setComputerId(m.computerId || '')
         setTrusted(false)
         setAccessId(m.access || '')
         setExtensions([])
         setDiagnostic(undefined)
         const existing = projects.find((x) => x.path === m.path)
-        startProject({
-          ...existing,
-          id: existing?.id || crypto.randomUUID(),
-          kind: 'native',
-          path: m.path,
-          name: m.name,
-        })
+        startProject(
+          {
+            ...existing,
+            id: existing?.id || crypto.randomUUID(),
+            kind: 'native',
+            path: m.path,
+            name: m.name,
+          },
+          m.keepDraft === true,
+        )
         setTree({ '': m.entries })
+        if (m.entries.length >= 300) void list()
         setExtensionBusy(true)
         break
       }
@@ -1742,7 +1885,15 @@ export function useDesk(pane: Pane) {
         setGit(m.state)
         break
       case 'list':
-        updateTree(m.path, m.entries)
+        if (m.scope && m.scope !== currentProject.current?.path) break
+        if (m.jump && computer) setJump({ path: m.path })
+        if (m.offset)
+          setTree((old) => ({
+            ...old,
+            [m.path]: [...(old[m.path] || []).slice(0, m.offset), ...m.entries],
+          }))
+        else updateTree(m.path, m.entries)
+        setMore((old) => ({ ...old, [m.path]: m.nextOffset ?? null }))
         break
       case 'fileOpened':
         notify(m.action === 'reveal' ? '已请求打开所在文件夹' : '已请本机应用打开文件')
@@ -1847,11 +1998,14 @@ export function useDesk(pane: Pane) {
         void requestNext()
         break
       case 'command':
+        setLiveLog((old) => (old?.id === m.id ? undefined : old))
         if (!stopping.current) setBusyText('正在等待模型回复')
         append({
           role: 'activity',
           text: '执行命令',
           command: m.command,
+          cwd: m.cwd,
+          logId: m.id,
           output: m.output,
           code: m.code,
         })
@@ -1876,11 +2030,16 @@ export function useDesk(pane: Pane) {
           recoverSteer()
           break
         }
-        if (m.at === 'windowList') {
+        if (m.at === 'windowList' || m.at === 'windowPreview') {
           setWindowBusy(false)
           setWindowError(m.reason)
           break
         }
+        if (m.at === 'localInventory') {
+          setInventory((old) => ({ ...old, loading: false, error: m.reason }))
+          break
+        }
+        if (['computerAccess', 'capabilities'].includes(m.at)) setComputerBusy(false)
         if (m.at === 'selfTest') setDiagnostic(undefined)
         setOpening(false)
         setExtensionBusy(false)
@@ -2206,12 +2365,64 @@ export function useDesk(pane: Pane) {
     hasWindows: hasWindows && role === 'client' && native,
     projectsRoot,
     trusted,
+    canComputer,
+    computer,
+    computerBusy,
+    advanced,
+    places,
+    capabilities,
+    probeTools,
+    toggleComputer,
+    inventory,
+    inspectMachine(topic: string, query = '', offset = 0) {
+      if (!computer || role !== 'client' || !connected || !project?.path) return
+      if (send({ type: 'localInventory', scope: project.path, topic, query, offset }))
+        setInventory({ topic, query, offset, loading: true })
+    },
+    mentionMachine(value: string) {
+      if (!computer || role !== 'client' || !connected || !project?.path) return
+      setDraft(draft + (draft && ' ') + value + ' ')
+      close()
+      window.setTimeout(() => composer.current?.focus(), 80)
+    },
+    more,
+    liveLog,
+    commandLog,
+    readLog,
+    jump,
+    browseLocal(path: string) {
+      if (computer && connected && project?.path && path.trim())
+        send({ type: 'browseLocal', scope: project.path, path: path.trim() })
+    },
     changeAccess,
     parallel,
     canTrust: connected && !!project && (native ? !!accessId && role === 'client' : !!project.folder),
     acceptAndTrust,
     windowBusy,
     windowError,
+    windowPreview,
+    previewWindow(item?: WindowChoice) {
+      setWindowPreview(undefined)
+      setWindowError('')
+      if (
+        !item ||
+        !native ||
+        !hasWindows ||
+        !connected ||
+        !project ||
+        busy ||
+        windowBusy ||
+        !windowList.some((x) => x.id === item.id)
+      )
+        return
+      if (send({ type: 'windowPreview', id: item.id, scope: project.path })) setWindowBusy(true)
+    },
+    attachWindow() {
+      if (!windowPreview || !windowList.some((x) => x.id === windowPreview.id)) return
+      const bytes = Uint8Array.from(atob(windowPreview.jpeg), (x) => x.charCodeAt(0))
+      setWindowPreview(undefined)
+      void attach([new File([bytes], '窗口预览.jpg', { type: 'image/jpeg' })])
+    },
     windowPick,
     windowList,
     listWindows,
@@ -2226,6 +2437,7 @@ export function useDesk(pane: Pane) {
         !windowList.some((x) => x.id === item.id)
       )
         return
+      setWindowPreview(undefined)
       setWindowPick(item)
       setWindowList([])
       setMode('agent')

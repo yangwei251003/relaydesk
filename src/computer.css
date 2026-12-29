@@ -1,0 +1,397 @@
+.place-choices,
+.computer-intro,
+.work-location,
+.diagnosis-head,
+.command-pages form,
+.log-pager,
+.scope-row,
+.computer-links button,
+.computer-pane {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.place-choices {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 9px;
+}
+.place-choices .project-invite {
+  margin-top: 0;
+  font-size: 14px;
+  align-items: center;
+  min-width: 0;
+  max-width: min(45vw, 315px);
+}
+.place-choices .project-invite span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.place-choices .project-invite + button {
+  color: var(--blue);
+  background: var(--blue-bg);
+}
+.place-choices .project-invite + button:hover {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.computer-intro {
+  margin: 0 0 16px;
+}
+.computer-intro > span {
+  background: var(--soft);
+  border-radius: 12px;
+  width: 43px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.computer-intro > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.computer-intro > b {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  border-radius: 20px;
+  background: var(--soft);
+  padding: 3px 9px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.computer-intro .allowed,
+.computer-on {
+  color: var(--green);
+  background: var(--green-bg);
+}
+.computer-panel small,
+.work-location span {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.scope-row {
+  margin: 16px 0;
+  align-items: start;
+}
+.scope-row > svg {
+  flex: none;
+  margin-top: 3px;
+  width: 17px;
+  height: 17px;
+  color: var(--muted);
+}
+.scope-row strong,
+.computer-warning strong,
+.work-location b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.computer-warning {
+  padding: 12px 14px;
+  border-left: 3px solid var(--blue);
+  background: var(--blue-bg);
+  border-radius: 4px 10px 10px 4px;
+  color: var(--ink);
+}
+.computer-warning p {
+  font-size: 12.5px;
+  margin-top: 5px;
+}
+.work-location {
+  margin: 17px 0;
+  color: var(--muted);
+  align-items: start;
+}
+.work-location svg {
+  margin-top: 4px;
+  flex: none;
+}
+.place-labels {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 11px 0;
+  gap: 6px;
+}
+.place-labels span {
+  font-size: 12px;
+  background: var(--soft);
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+}
+.computer-links button {
+  width: 100%;
+  padding: 9px 5px;
+  font-size: 13px;
+}
+.computer-links button svg:last-child {
+  margin-left: auto;
+  color: var(--sub);
+}
+.computer-links button:hover {
+  background: var(--soft);
+}
+.diagnosis-head {
+  margin: 14px 0 4px;
+  border-top: 1px solid var(--stroke);
+  padding-top: 14px;
+  justify-content: space-between;
+}
+.tool-list {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.tool-list > div {
+  display: grid;
+  grid-template-columns: 39% 1fr;
+  gap: 10px;
+  border-bottom: 1px solid var(--stroke);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.tool-list > div > span {
+  text-align: right;
+  color: var(--muted);
+}
+.tool-list > div > .ok {
+  color: var(--green);
+}
+.tool-list svg {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.command-pages code {
+  white-space: pre-wrap;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.command-pages input,
+.computer-pane select {
+  background: var(--soft);
+  color: var(--ink);
+  border: 1px solid var(--stroke);
+  border-radius: 7px;
+  min-width: 0;
+  padding: 7px 9px;
+  flex: 1;
+}
+.command-pages form {
+  margin: 14px 0;
+}
+.log-pager span {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.log-pager {
+  flex-wrap: wrap;
+}
+.computer-pane {
+  padding: 8px 11px;
+  gap: 6px;
+}
+.computer-pane select {
+  font-size: 13px;
+}
+.more-files,
+.restore-file,
+.log-open {
+  font-size: 12px;
+  padding: 6px 9px;
+  margin: 3px;
+  color: var(--blue);
+}
+.more-files:hover,
+.restore-file:hover,
+.log-open:hover {
+  background: var(--blue-bg);
+}
+.live-output {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 9px 13px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.live-output pre {
+  font-family: var(--mono);
+  max-height: 9em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+@media (max-width: 520px) {
+  .place-choices {
+    gap: 2px;
+  }
+  .place-choices .project-invite {
+    padding: 6px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  .log-pager {
+    gap: 4px;
+    padding: 10px;
+  }
+  .log-pager button {
+    padding: 6px;
+  }
+  .computer-panel .work-location div {
+    min-width: 0;
+  }
+}
+
+.window-list .window-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.window-item .preview-window {
+  justify-content: center;
+  padding: 0;
+  width: 36px;
+  height: 36px;
+}
+.window-item .window-preview {
+  grid-column: 1/-1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+}
+.window-preview img {
+  align-self: center;
+  max-width: 100%;
+  max-height: 285px;
+  border-radius: 7px;
+  object-fit: contain;
+}
+.window-preview p {
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+}
+.window-preview .row {
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.local-address {
+  display: flex;
+  align-items: center;
+  margin: 0 12px 8px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+  min-width: 0;
+}
+.local-address input {
+  border: 0;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 7px;
+  background: transparent;
+  color: var(--ink);
+}
+.local-address:focus-within {
+  border-color: var(--blue);
+}
+.local-address input:focus {
+  outline: none;
+}
+.local-address .icon {
+  flex: none;
+}
+.computer-pane select {
+  min-width: 0;
+}
+
+.machine-items {
+  border-top: 1px solid var(--line);
+  padding-top: 2px;
+  margin-top: 16px;
+}
+.machine-items .diagnosis-head small,
+.machine-items .row small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.machine-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 3px;
+  margin: 8px 0;
+}
+.machine-tabs button {
+  flex: 1 1 auto;
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 7px 4px;
+  border-radius: 7px;
+}
+.machine-tabs button[aria-pressed='true'] {
+  background: var(--blue-bg);
+  color: var(--blue);
+  font-weight: 600;
+}
+.machine-items form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.machine-items form input {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.machine-rows {
+  max-height: 210px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.machine-rows > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 2px;
+}
+.machine-rows > div > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.machine-rows small {
+  display: block;
+  font-size: 11px;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.machine-rows button {
+  flex: none;
+  font-size: 12px;
+}

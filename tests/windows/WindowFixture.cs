@@ -21,7 +21,7 @@ internal sealed class WindowFixture : Form {
     var sensitive=new TextBox {Name="HiddenValue",AccessibleName="Protected edit",UseSystemPasswordChar=true,Text="never emit fixture value", Location=new Point(20,116),Width=220};
     var flag=new CheckBox {Name="TestOption",AccessibleName="Show details",Text="Details",Location=new Point(20,154),Width=180};
     next.Click += (sender,args)=>label.Text="Result = "+(17+25).ToString();
-    flag.CheckedChanged += (sender,args)=>label.Text=flag.Checked?"Checked option":"Unchecked option";
+    flag.CheckedChanged += (sender,args)=>{label.Text=flag.Checked?"Checked option":"Unchecked option"; if(flag.Checked){Controls.Remove(sensitive);sensitive.Dispose();}};
     item.TextChanged += (sender,args)=>{label.Text=item.Text=="Local QA 42"?"Input accepted":"Different input";};
     Controls.AddRange(new Control[]{ label, next, item, sensitive, flag });
     var t=new Timer {Interval=180000}; t.Tick+=(sender,args)=>Close();t.Start();

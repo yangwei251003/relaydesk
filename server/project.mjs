@@ -1,5 +1,6 @@
 import { join, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
+import { MachineDirectory } from './machine-paths.mjs'
 import {
   existsSync,
   statSync,
@@ -28,6 +29,17 @@ export function localProjectBase() {
   return base
 }
 
+export function computerScratch() {
+  const base = localProjectBase()
+  const dir = join(base, '本机任务')
+  if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 })
+  guard(
+    !lstatSync(dir).isSymbolicLink() && relative(dir, realpathSync.native(dir)) === '',
+    '默认工作位置已更换',
+  )
+  return validateFolder(dir)
+}
+
 const projectTools = [
   ['package.json', 'Node.js', ['node']],
   ['pnpm-lock.yaml', 'pnpm', ['pnpm']],
@@ -51,7 +63,7 @@ export function projectMarkers(root) {
   return projectTools.map(([marker]) => marker).filter((name) => existsSync(join(root, name)))
 }
 export function describeProject(root, selected = projectMarkers(root)) {
-  const env = localEnvironment()
+  const env = localEnvironment(root)
   const detected = new Map()
   for (const [marker, name, alternatives] of projectTools) {
     if (!selected.includes(marker)) continue
@@ -64,7 +76,7 @@ export function describeProject(root, selected = projectMarkers(root)) {
 // Authenticated local UI only. The network protocol never routes to this helper.
 // No edits, shell, arbitrary flag selection or recursive overwrite are exposed.
 export function createEntry(root, item) {
-  const cwd = validateFolder(root)
+  const cwd = root instanceof MachineDirectory ? root.check() : validateFolder(root)
   const { path, folder, content } = item
   guard(
     typeof path === 'string' && path.length <= 600 && typeof folder === 'boolean',
@@ -91,6 +103,7 @@ export function createEntry(root, item) {
       (typeof content === 'string' && !content.includes('\x00') && Buffer.byteLength(content) <= 500000),
     '仅支持 500 KB 内的文本',
   )
+  if (root instanceof MachineDirectory) root.child(path, true, true)
   let at = cwd
   const end = parts.pop()
   for (const name of parts) {

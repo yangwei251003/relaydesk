@@ -131,13 +131,16 @@ export function openItem(cwd, path, action) {
 
 // Watch only while a user-authorized command runs. The list stays local and
 // can include files changed by another process at the same time.
-export function trackOutputs(cwd) {
+export function trackOutputs(cwd, nested = true) {
   const paths = new Set()
   let watcher
   try {
     watcher = watch(
       cwd,
-      { recursive: process.platform === 'win32' || process.platform === 'darwin', persistent: false },
+      {
+        recursive: nested && (process.platform === 'win32' || process.platform === 'darwin'),
+        persistent: false,
+      },
       (_, p) => {
         if (!p || paths.size >= 100 || p.length > 600) return
         const parts = p.split(/[\\/]/)

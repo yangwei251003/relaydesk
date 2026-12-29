@@ -74,6 +74,7 @@ export type Project = {
   kind: 'disk' | 'private' | 'native'
   path?: string
   memory?: string
+  memoryUpdated?: number
   recall?: boolean
   folder?: FileSystemDirectoryHandle
 }
@@ -88,6 +89,9 @@ export type Message = {
   changes?: Change[]
   outputs?: string[]
   command?: string
+  logId?: string
+  cwd?: string
+  undo?: { path: string; id: string }
   output?: string
   code?: number
   steps?: { step: string; status: string }[]
@@ -135,6 +139,8 @@ export type Dialog =
   | 'admin'
   | 'extensions'
   | 'windows'
+  | 'computer'
+  | 'commandLog'
   | 'project'
   | 'settings'
   | 'search'

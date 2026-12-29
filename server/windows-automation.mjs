@@ -24,6 +24,8 @@ function Protect-Id([string]$Text) {
   finally {$hash.Dispose()}
 }
 function Control-State($ops) {
+  if ($ops.expand) {return $ops.expand.Current.ExpandCollapseState.ToString()}
+  if ($ops.collapse) {return $ops.collapse.Current.ExpandCollapseState.ToString()}
   if ($ops.toggle) {return $ops.toggle.Current.ToggleState.ToString()}
   if ($ops.select) {if ($ops.select.Current.IsSelected) {return 'Selected'} else {return 'Unselected'}}
   return ''
@@ -67,7 +69,56 @@ try {
     }catch{continue}
   }
   if ($q.op -eq 'list') {Return-Result $rows.ToArray()}
-  if ($null -eq $win -or $q.op -notin @('inspect','act')) {Stop-Request 'changed'}
+  if ($null -eq $win -or $q.op -notin @('inspect','act','preview')) {Stop-Request 'changed'}
+
+  if ($q.op -eq 'preview') {
+    # Only an explicit, local preview of the chosen client area. No desktop DC.
+    try {
+      $lock=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true)
+      if ($null -ne $win.FindFirst([Windows.Automation.TreeScope]::Descendants,$lock)) {Stop-Request 'private'}
+      Add-Type -AssemblyName System.Drawing
+      Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WindowView {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr target);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr target,out Rect rect);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr target,IntPtr dc,uint flags);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr target,out uint pid);
+}
+"@
+      $handle=[IntPtr]$win.Current.NativeWindowHandle
+      # Match the application's DPI mode before measuring and painting it.
+      try {$null=[WindowView]::SetThreadDpiAwarenessContext([WindowView]::GetWindowDpiAwarenessContext($handle))} catch {}
+      $rect=New-Object WindowView+Rect
+      $ownerId=[uint32]0
+      $null=[WindowView]::GetWindowThreadProcessId($handle,[ref]$ownerId)
+      if ($ownerId -ne $appId -or -not [WindowView]::GetClientRect($handle,[ref]$rect)) {Stop-Request 'changed'}
+      $w=$rect.Right; $h=$rect.Bottom
+      if ($w -lt 8 -or $h -lt 8 -or $w -gt 8192 -or $h -gt 8192 -or $w*$h -gt 24000000) {Stop-Request 'preview'}
+      $frame=[Drawing.Bitmap]::new($w,$h)
+      $g=[Drawing.Graphics]::FromImage($frame)
+      try {
+        $dc=$g.GetHdc()
+        try {$ok=[WindowView]::PrintWindow($handle,$dc,3)} finally {$g.ReleaseHdc($dc)}
+      } finally {$g.Dispose()}
+      $null=[WindowView]::GetWindowThreadProcessId($handle,[ref]$ownerId)
+      if (-not $ok) {Stop-Request 'preview'}
+      if ($ownerId -ne $appId -or $win.Current.Name -cne $fullTitle -or $win.Current.IsOffscreen -or $null -ne $win.FindFirst([Windows.Automation.TreeScope]::Descendants,$lock)) {Stop-Request 'changed'}
+      $scale=[Math]::Min(1.0,1600.0/[Math]::Max($w,$h))
+      $view=[Drawing.Bitmap]::new($frame,[int]($w*$scale),[int]($h*$scale))
+      $frame.Dispose()
+      $stream=[IO.MemoryStream]::new()
+      $view.Save($stream,[Drawing.Imaging.ImageFormat]::Jpeg)
+      $view.Dispose()
+      if ($stream.Length -gt 1800000) {Stop-Request 'preview'}
+      $encoded=[Convert]::ToBase64String($stream.ToArray())
+      $stream.Dispose()
+      Return-Result @($encoded)
+    } catch {Stop-Request 'preview'}
+  }
   $walker=[Windows.Automation.TreeWalker]::ControlViewWalker
   $queue=[Collections.Queue]::new()
   $queue.Enqueue($win)
@@ -83,17 +134,21 @@ try {
         $c=$el.Current
         if ($c.ProcessId -ne $appId -or $c.IsPassword -or $c.IsOffscreen -or $c.ControlType -eq [Windows.Automation.ControlType]::Window) {continue}
         $kind=$c.ControlType.ProgrammaticName -replace '^ControlType\.',''
-        if ($kind -notin @('Edit','Document','Password','TitleBar','MenuBar')) {$queue.Enqueue($el)}
-        if ($kind -notin @('Button','CheckBox','RadioButton','ComboBox','TabItem','ListItem','Text','Edit','Document','Hyperlink','MenuItem','SplitButton')) {continue}
+        if ($kind -notin @('Edit','Document','Password','TitleBar')) {$queue.Enqueue($el)}
+        if ($kind -notin @('Button','CheckBox','RadioButton','ComboBox','TabItem','ListItem','Text','Edit','Document','Hyperlink','MenuItem','SplitButton','TreeItem')) {continue}
         $label=Short-Label $c.Name 130
         if ($label -match 'password|passcode|credential|verification code|secret|token|密码|验证码|登录|口令|密钥|转账|付款|支付|购买|删除|关闭|退出') {continue}
         if (-not $label -and $c.AutomationId -match '^[a-zA-Z0-9_-]{1,54}$') {$label=$c.AutomationId}
         $ops=@{}
         $pat=$null
-        if ($c.IsEnabled -and $kind -in @('Button','CheckBox','RadioButton','TabItem','ListItem','SplitButton') -and $label) {
+        if ($c.IsEnabled -and $kind -in @('Button','CheckBox','RadioButton','TabItem','ListItem','SplitButton','MenuItem','TreeItem') -and $label) {
           if ($el.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pat)) {$ops.invoke=$pat}
           if ($el.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pat)) {$ops.toggle=$pat}
           if ($el.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pat)) {$ops.select=$pat}
+        }
+        if ($c.IsEnabled -and $label -and $kind -in @('ComboBox','MenuItem','TreeItem','SplitButton') -and $el.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pat)) {
+          if ($pat.Current.ExpandCollapseState.ToString() -eq 'Collapsed') {$ops.expand=$pat}
+          if ($pat.Current.ExpandCollapseState.ToString() -in @('Expanded','PartiallyExpanded')) {$ops.collapse=$pat}
         }
         if ($c.IsEnabled -and $kind -in @('Edit','Document') -and $el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pat)) {
           if (-not $pat.Current.IsReadOnly -and [string]::IsNullOrEmpty($pat.Current.Value)) {$ops.setValue=$pat}
@@ -118,6 +173,8 @@ try {
           'invoke' {$ops.invoke.Invoke(); Return-Result @()}
           'toggle' {$before=$ops.toggle.Current.ToggleState; $ops.toggle.Toggle()}
           'select' {$ops.select.Select()}
+          'expand' {$ops.expand.Expand()}
+          'collapse' {$ops.collapse.Collapse()}
           'setValue' {
             if ($ops.setValue.Current.IsReadOnly -or -not [string]::IsNullOrEmpty($ops.setValue.Current.Value)) {Stop-Request 'changed'}
             $ops.setValue.SetValue([string]$q.value)
@@ -129,6 +186,8 @@ try {
           [Threading.Thread]::Sleep(65)
           $confirmed=$false
           if ($q.action -ceq 'toggle') {$confirmed=($ops.toggle.Current.ToggleState -ne $before)}
+          if ($q.action -ceq 'expand') {$confirmed=($ops.expand.Current.ExpandCollapseState.ToString() -in @('Expanded','PartiallyExpanded'))}
+          if ($q.action -ceq 'collapse') {$confirmed=($ops.collapse.Current.ExpandCollapseState.ToString() -eq 'Collapsed')}
           if ($q.action -ceq 'select') {$confirmed=$ops.select.Current.IsSelected}
           if ($q.action -ceq 'setValue') {$confirmed=[string]::Equals([string]$ops.setValue.Current.Value,[string]$q.value,[StringComparison]::Ordinal)}
           if ($confirmed) {$stable++} else {$stable=0}

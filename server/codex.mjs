@@ -1,3 +1,4 @@
+import { release } from '../shared/release.mjs'
 import { imageOptions } from './image-job.mjs'
 import { temporaryLogs } from './runtime-logs.mjs'
 import { spawn, execFileSync, execFile } from 'node:child_process'
@@ -171,7 +172,7 @@ export class CodexProcess extends EventEmitter {
       } else if (m.method) this.emit('event', m)
     })
     await this.call('initialize', {
-      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: '1.3.0' },
+      clientInfo: { name: 'relaydesk', title: 'Relaydesk', version: release },
       capabilities: { experimentalApi: true, requestAttestation: false },
     })
     this.send({ method: 'initialized', params: {} })

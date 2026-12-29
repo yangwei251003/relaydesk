@@ -1,67 +1,18 @@
 // Command execution requires local approval or a locally trusted project
 // session. Project and executable checks apply in both modes.
 import { spawn, execFile } from 'node:child_process'
-import { delimiter, join, isAbsolute, relative, dirname, basename } from 'node:path'
-import { accessSync, constants, realpathSync, statSync } from 'node:fs'
+import { join, dirname, basename } from 'node:path'
+import { realpathSync } from 'node:fs'
+import { developerTools, locate, inside } from './tool-paths.mjs'
+export { locate }
 import { validateFolder, blocked } from './environment.mjs'
 import { guard, DeskError } from './guards.mjs'
 const windows = process.platform === 'win32'
-const tools = new Set([
-  'node',
-  'python',
-  'python3',
-  'npm',
-  'pnpm',
-  'yarn',
-  'bun',
-  'go',
-  'cargo',
-  'java',
-  'javac',
-  'dotnet',
-  'cmake',
-  'ruby',
-  'php',
-  'dart',
-  'flutter',
-  'uv',
-  'rustc',
-  'gcc',
-  'clang',
-  'make',
-  'git',
-  'deno',
-  'gradle',
-  'mvn',
-  'tsc',
-  'pytest',
-])
+const tools = new Set(developerTools)
+const compilers = /^(?:gcc|g\+\+|clang(?:\+\+)?|arm-none-eabi-(?:gcc|g\+\+)|armclang|armcc)$/
 const shellFlags =
   /^(?:-[ce]|-enc|-command|--eval|--print|--exec|--shell|--config-env|--upload-pack|--exec-path|--git-dir|--work-tree|--output|--ext-diff|--textconv|--no-index|--paginate|--no-sandbox)(?:[= ]|$)/i
 const unsafe = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/
-function inside(root, file) {
-  const r = relative(root, file)
-  return !isAbsolute(r) && r !== '..' && !r.startsWith('../') && !r.startsWith('..\\')
-}
-export function locate(name, cwd) {
-  const dirs = [
-    ...new Set(
-      (process.env.PATH || '').split(delimiter).filter((d) => isAbsolute(d) && !/^[/\\]{2}/.test(d)),
-    ),
-  ]
-  if (name === 'node') dirs.push(dirname(process.execPath))
-  for (const dir of dirs) {
-    for (const ext of windows ? ['.exe', '.cmd', '.bat'] : ['']) {
-      try {
-        const file = realpathSync(join(dir, name + ext))
-        if (inside(cwd, file) || !statSync(file).isFile()) continue
-        accessSync(file, constants.X_OK)
-        return file
-      } catch {}
-    }
-  }
-  throw new DeskError('这台电脑的 PATH 中找不到 ' + name + '，请检查工具是否安装')
-}
 export function planCommand(cwd, a) {
   guard(
     validateFolder(cwd) === cwd && tools.has(a?.program) && Array.isArray(a.args) && a.args.length <= 64,
@@ -73,8 +24,10 @@ export function planCommand(cwd, a) {
         typeof x === 'string' &&
         x.length <= 600 &&
         !unsafe.test(x) &&
-        !shellFlags.test(x) &&
-        !/^-[ce].+/.test(x) &&
+        ((x === '-c' && (compilers.test(a.program) || a.program === 'ffmpeg')) ||
+          (!shellFlags.test(x) &&
+            (!/^(?:python(?:3)?|py|node|bun|deno|ruby|php|perl|git|npm|yarn|pnpm)$/.test(a.program) ||
+              !/^-[ce].+/.test(x)))) &&
         !/(?:^|[=:@])(?:[\\/]|[A-Za-z]:|~[\\/])/.test(x) &&
         !x.split(/[\\/=]/).some((p) => p === '..' || blocked.test(p)),
     ) && a.args.join(' ').length <= 4200,
@@ -90,6 +43,8 @@ export function planCommand(cwd, a) {
   if (a.program === 'git') {
     guard(
       [
+        '--version',
+        'version',
         'status',
         'diff',
         'log',
@@ -102,6 +57,7 @@ export function planCommand(cwd, a) {
       ].includes(a.args[0]),
       '仅可查看 Git 状态、历史和差异',
     )
+    if (['--version', 'version'].includes(a.args[0])) guard(a.args.length === 1, '请单独查询 Git 版本')
     if (a.args[0] === 'branch') guard(a.args.length === 1, '仅可列出分支')
   }
   const file = locate(a.program, cwd)
@@ -180,55 +136,152 @@ export function redactOutput(text, cwd) {
       '[已隐藏私钥]',
     )
 }
-export async function executeCommand(plan, signal, onProgress = () => {}) {
+// The log is private to this tab. Keep the beginning and end on overflow
+// rather than silently losing the first compiler diagnostic.
+const MAX_LOG = 4 * 1024 * 1024
+const TAIL = 64 * 1024
+export function excerpt(text, limit) {
+  if (text.length <= limit) return text
+  const n = Math.floor(limit / 2)
+  return text.slice(0, n) + '\n… [中间内容已省略，请按位置读取日志] …\n' + text.slice(-n)
+}
+export class OutputLog {
+  first = ''
+  tail = ''
+  count = 0
+  constructor(cwd) {
+    this.cwd = cwd
+  }
+  get limited() {
+    return this.count > this.first.length + this.tail.length
+  }
+  append(part) {
+    this.count += part.length
+    const take = Math.min(MAX_LOG - this.first.length, part.length)
+    if (take > 0) this.first += part.slice(0, take)
+    if (take < part.length) this.tail = (this.tail + part.slice(take)).slice(-TAIL)
+  }
+  text() {
+    const gap = this.count - this.first.length - this.tail.length
+    return redactOutput(
+      this.first + (gap > 0 ? '\n… [超出日志容量，省略 ' + gap + ' 个字符] …\n' : '') + this.tail,
+      this.cwd,
+    )
+  }
+  page(offset = 0, query = '') {
+    const text = this.text()
+    guard(
+      Number.isSafeInteger(offset) &&
+        offset >= 0 &&
+        offset <= text.length &&
+        typeof query === 'string' &&
+        query.length <= 180,
+      '日志位置或关键词无效',
+    )
+    const found = query ? text.indexOf(query, offset) : offset
+    const start = found < 0 ? text.length : found
+    const end = start + 24000
+    return {
+      offset: found,
+      length: text.length,
+      rawLength: this.count,
+      content: text.slice(start, end),
+      nextOffset: end < text.length ? end : null,
+      limited: this.limited,
+    }
+  }
+}
+export function startProcess(
+  plan,
+  signal,
+  { interactive = false, onProgress = () => {}, log = new OutputLog(plan.cwd) } = {},
+) {
   signal.throwIfAborted()
-  const again = planCommand(plan.cwd, { program: plan.program, args: plan.original })
-  guard(again.display === plan.display, '执行程序已改变，请重新确认')
-  return new Promise((resolve, reject) => {
-    const p = spawn(plan.exe, plan.args, {
-      cwd: plan.cwd,
-      shell: false,
-      windowsHide: true,
-      detached: !windows,
-      env: commandEnv(),
-      windowsVerbatimArguments: windows && basename(plan.exe).toLowerCase() === 'cmd.exe',
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const again = plan.recheck
+    ? plan.recheck()
+    : planCommand(plan.cwd, { program: plan.program, args: plan.original })
+  guard(
+    again.display === plan.display && again.cwd === plan.cwd && again.identity === plan.identity,
+    '执行程序已改变，请重新确认',
+  )
+  const p = spawn(plan.exe, plan.args, {
+    cwd: plan.cwd,
+    shell: false,
+    windowsHide: true,
+    detached: !windows,
+    env: commandEnv(),
+    windowsVerbatimArguments: windows && basename(plan.exe).toLowerCase() === 'cmd.exe',
+    stdio: [interactive ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+  })
+  let last = 0
+  const job = {
+    log,
+    state: 'starting',
+    code: null,
+    interactive,
+    stop() {
+      if (!['starting', 'running'].includes(job.state)) return
+      job.state = 'stopping'
+      p.stdin?.destroy()
+      stopTree(p)
+    },
+    write(value, end = false) {
+      guard(interactive && job.state === 'running' && p.stdin?.writable, '该进程没有可写入的标准输入')
+      guard(
+        typeof value === 'string' && value.length <= 4096 && !/[\0\x1b]/.test(value),
+        '请输入 4096 个字符内的普通文本',
+      )
+      guard(p.stdin.writableLength < 65536, '程序尚未读取上一次输入，请稍后重试')
+      if (end) {
+        p.stdin.end(value)
+        job.interactive = false
+      } else p.stdin.write(value)
+    },
+  }
+  p.stdin?.on('error', () => {
+    job.interactive = false
+  })
+  signal.addEventListener('abort', job.stop, { once: true })
+  for (const stream of [p.stdout, p.stderr]) {
+    stream.setEncoding('utf8')
+    stream.on('data', (part) => {
+      log.append(part)
+      if (!signal.aborted && Date.now() - last > 900) {
+        last = Date.now()
+        onProgress(log.count, log.text().slice(-3000))
+      }
     })
-    let output = '',
-      count = 0,
-      last = 0
-    const stop = () => stopTree(p)
-    // A quiet build can legitimately run for hours. The local Stop action,
-    // revoked access or a lost authenticated session still aborts its process tree.
-    signal.addEventListener('abort', stop, { once: true })
-    for (const stream of [p.stdout, p.stderr]) {
-      stream.setEncoding('utf8')
-      stream.on('data', (part) => {
-        count += part.length
-        output = (output + part).slice(-48000)
-        if (!signal.aborted && Date.now() - last > 900) {
-          onProgress(count)
-          last = Date.now()
-        }
-      })
-    }
-    const clean = () => {
-      signal.removeEventListener('abort', stop)
-    }
+  }
+  job.started = new Promise((resolve) => {
+    p.once('spawn', () => {
+      if (job.state === 'starting') job.state = 'running'
+      resolve(true)
+    })
+    p.once('error', () => resolve(false))
+  })
+  job.done = new Promise((resolve) => {
     p.once('error', () => {
-      clean()
-      reject(new DeskError('程序启动失败，请检查本机可执行文件和权限'))
+      job.state = 'failed'
     })
     p.once('close', (code) => {
-      clean()
-      if (signal.aborted) {
-        reject(new DeskError('已中断本机程序'))
-        return
-      }
-      resolve({
-        code: code ?? -1,
-        output: (count > output.length ? '[仅显示末尾输出]\n' : '') + redactOutput(output, plan.cwd),
-      })
+      signal.removeEventListener('abort', job.stop)
+      job.state =
+        job.state === 'stopping' || signal.aborted
+          ? 'stopped'
+          : job.state === 'failed'
+            ? 'failed'
+            : 'exited'
+      job.interactive = false
+      job.code = code ?? -1
+      resolve({ code: job.code, output: excerpt(log.text(), 48000) })
     })
   })
+  return job
+}
+export async function executeCommand(plan, signal, onProgress = () => {}, log) {
+  const job = startProcess(plan, signal, { onProgress, log })
+  const result = await job.done
+  guard(!signal.aborted, '已中断本机程序')
+  guard(job.state !== 'failed', '程序启动失败，请检查本机可执行文件和权限')
+  return result
 }

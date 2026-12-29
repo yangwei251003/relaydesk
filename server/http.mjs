@@ -1,3 +1,4 @@
+import { release } from '../shared/release.mjs'
 import { createServer } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
 import { join, extname } from 'node:path'
@@ -69,6 +70,7 @@ export function httpService({
       res.setHeader('Cache-Control', 'no-store')
       if (local && path === '/instance' && launchId) {
         res.setHeader('Content-Type', 'text/plain')
+        res.setHeader('X-Relaydesk-Version', release)
         res.end(launchId)
         return
       }

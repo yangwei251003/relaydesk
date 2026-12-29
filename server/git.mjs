@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { realpathSync, existsSync } from 'node:fs'
 import { resolve, join, relative, isAbsolute } from 'node:path'
-import { guard, DeskError } from './guards.mjs'
+import { guard, DeskError, sha } from './guards.mjs'
 import { commandEnv, locate } from './commands.mjs'
 import { blocked, validateFolder } from './environment.mjs'
 const execute = promisify(execFile)
@@ -106,4 +106,96 @@ export async function gitDiff(cwd, file) {
   return text.length > 240000
     ? text.slice(0, 240000) + '\n…仅显示前 240,000 个字符'
     : text || '没有可预览的文本差异'
+}
+
+// Local review for a Git change. Only run the known Git on PATH before the
+// user confirms. Do not invoke an arbitrary executable supplied by the turn.
+const gitChanges = new Set([
+  'add',
+  'rm',
+  'mv',
+  'commit',
+  'push',
+  'pull',
+  'fetch',
+  'switch',
+  'branch',
+  'checkout',
+  'merge',
+  'reset',
+  'restore',
+  'rebase',
+  'revert',
+  'cherry-pick',
+  'clean',
+  'tag',
+  'stash',
+  'apply',
+  'am',
+])
+export async function reviewGit(plan, signal) {
+  if (!/^git(?:\.exe)?$/i.test(plan.program) || !gitChanges.has(plan.args[0])) return
+  if (!existsSync(join(plan.cwd, '.git')) || plan.exe !== locate('git', plan.cwd)) return
+  const read = async () => {
+    signal.throwIfAborted()
+    const state = await status(plan.cwd)
+    const entries = await git(plan.cwd, [
+      'status',
+      '--porcelain=v2',
+      '--branch',
+      '--ignore-submodules=all',
+      '--untracked-files=normal',
+      '-z',
+    ])
+    signal.throwIfAborted()
+    const oid = entries.match(/(?:^|\0)# branch\.oid ([a-f0-9]{40,64})\0/)?.[1]
+    return { state, oid, version: sha(entries) }
+  }
+  const before = await read()
+  const { state, oid } = before
+  const shown = state.changes.slice(0, 12)
+  const more = state.changes.length - shown.length + state.hidden
+  const summary = (val) =>
+    val.state.branch +
+    ' · ' +
+    (val.oid?.slice(0, 12) || '尚无提交') +
+    ' · ' +
+    val.state.changes.length +
+    ' 项可见变更'
+  const preview = [
+    '当前分支 ' + summary(before),
+    ...shown.map((x) => x.state + ' ' + JSON.stringify(x.path)),
+    ...(more ? ['另有 ' + more + ' 项未展示'] : []),
+  ].join('\n')
+  return {
+    preview,
+    async run(execute) {
+      const current = await read()
+      guard(current.version === before.version, '分支、暂存区或工作区状态已变化，请先重新检查')
+      const result = await execute()
+      if (result.state === 'running' || result.state === 'starting')
+        return { ...result, gitCheck: 'still_running' }
+      signal.throwIfAborted()
+      let after
+      try {
+        after = await read()
+      } catch {
+        signal.throwIfAborted()
+        return {
+          ...result,
+          gitCheck: 'unavailable',
+          note: '本次命令已执行，未能读回仓库状态。请先核对，不要自动重试。',
+        }
+      }
+      return {
+        ...result,
+        gitCheck: {
+          before: summary(before),
+          after: summary(after),
+          localHeadChanged: oid !== after.oid,
+          remoteVerified: false,
+        },
+      }
+    },
+  }
 }

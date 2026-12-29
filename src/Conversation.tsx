@@ -109,6 +109,28 @@ function Bubble({ item, open, d }: { item: Message; open: (id: string) => void; 
       </div>
     )
   if (item.role === 'activity') {
+    if (item.undo)
+      return (
+        <div className="activity">
+          {item.text}
+          {d.computer && (
+            <button
+              className="restore-file"
+              disabled={d.busy}
+              onClick={() =>
+                d.ensure(
+                  '恢复原文件？',
+                  '保留同名文件，不会覆盖。将从恢复目录还原已核对的副本。',
+                  '恢复',
+                  () => d.send({ type: 'restoreFile', scope: d.project?.path, ...item.undo }),
+                )
+              }
+            >
+              恢复文件
+            </button>
+          )}
+        </div>
+      )
     if (item.command)
       return (
         <details className="run-command">
@@ -124,7 +146,14 @@ function Bubble({ item, open, d }: { item: Message; open: (id: string) => void; 
               {item.code === 0 ? '成功' : item.code == null ? '结束' : '退出码 ' + item.code}
             </small>
           </summary>
-          <pre>{item.command + '\n\n' + (item.output || '无输出')}</pre>
+          <pre>
+            {(item.cwd ? item.cwd + '\n' : '') + item.command + '\n\n' + (item.output || '无输出')}
+          </pre>
+          {d.native && item.logId && (
+            <button className="log-open" onClick={() => d.readLog(item.logId!)}>
+              分段查看日志
+            </button>
+          )}
         </details>
       )
     if (item.outputs)
@@ -290,6 +319,15 @@ export function Conversation({ d }: { d: Desk }) {
         {d.chat?.messages.map((m, i) => (
           <Bubble key={i} item={m} open={d.viewAttachment} d={d} />
         ))}
+        {d.busy && d.liveLog && (
+          <div className="live-output">
+            <button className="log-open" onClick={() => d.readLog(d.liveLog!.id)}>
+              <Terminal size={13} /> {d.liveLog.program} · 已收到 {d.liveLog.count.toLocaleString()}{' '}
+              个字符
+            </button>
+            <pre>{d.liveLog.tail.slice(-1200)}</pre>
+          </div>
+        )}
         {d.busy && (
           <div className="activity thinking" aria-live="polite">
             <Logo size={18} />

@@ -1,5 +1,6 @@
 import { DeskError, guard, secret, safeMessage } from './security.mjs'
 
+import { deviceTools, computerTools, computerPolicy } from '../shared/computer-tools.mjs'
 import { ImageJob } from './image-job.mjs'
 import { localForm, localAnswer, declineForm } from './plugin-forms.mjs'
 const text = { type: 'string' }
@@ -33,6 +34,19 @@ const readers = [
     { path: text, offset: { type: 'integer' } },
   ),
   fn('find_text', 'Search for a literal string in text files of the open project.', { query: text }),
+]
+const nativeReaders = [
+  fn(
+    'project_tree',
+    'List the current project directory (empty path) or a directory on this device in the granted scope. Start with offset 0 and follow nextOffset.',
+    { path: text, offset: { type: 'integer' } },
+  ),
+  readers[1],
+  fn(
+    'find_text',
+    'Search the default project for literal text. Start with cursor "" and follow nextCursor until null. Some file types may be skipped.',
+    { query: text, cursor: text },
+  ),
 ]
 const writers = [
   fn(
@@ -330,6 +344,10 @@ export class TurnRunner {
         return
       }
       const write = body.mode === 'agent'
+      const enhanced = this.companion && body.nativeTools === 1 && !!body.project
+      const computer = enhanced && write && body.computer === true
+      run.computer = computer
+      run.images = model.images === true
       const largeFiles = this.web && body.files?.some((f) => !!f.key) === true
       const sandbox = this.web || !write ? 'read-only' : 'workspace-write'
       guard(!body.scope || (typeof body.scope === 'string' && body.scope.length <= 2048), '项目标识无效')
@@ -341,12 +359,19 @@ export class TurnRunner {
         !!body.project,
         body.scope,
         body.plugins === true,
+        enhanced,
+        computer,
         largeFiles,
       ])
       if (this.thread?.key !== key) {
         await this.dropThread()
         this.check(run)
-        const specs = this.web && body.project ? [...readers, ...(write ? writers : [])] : []
+        const specs =
+          this.web && body.project
+            ? [...(enhanced ? nativeReaders : readers), ...(write ? writers : [])]
+            : []
+        if (enhanced) specs.push(...deviceTools)
+        if (computer) specs.push(...computerTools)
         if (this.web && body.project) specs.push(askUser)
         if (largeFiles) specs.push(attachmentReader)
         if (this.companion && write && body.project) specs.push(runCommand)
@@ -356,9 +381,18 @@ export class TurnRunner {
               isolatedDynamicTools: true,
               environments: [],
               dynamicTools: specs,
-              baseInstructions: this.companion ? deviceBase : webBase,
+              baseInstructions: computer
+                ? 'You are a coding assistant on the user’s own paired device. Answer in the language the user uses. The host filesystem and credentials are unavailable. ' +
+                  computerPolicy
+                : this.companion
+                  ? deviceBase
+                  : webBase,
               developerInstructions:
-                (this.companion ? deviceRules : webRules) +
+                (computer
+                  ? 'Use get_capabilities to check actual access. Use run_local for other directories, verify_tools for version checks, read_command_log for full diagnostics and search_local to find files. Use a selected window plugin only if provided. Standard work is automatically approved. Specific actions prompt locally. Do not ask twice. '
+                  : this.companion
+                    ? deviceRules
+                    : webRules) +
                 modes[body.mode] +
                 (body.project
                   ? ' The user has granted project access.'
@@ -520,6 +554,7 @@ export class TurnRunner {
           })
           return
         }
+        item.tool = p.tool
         notify('file', { tool: p.tool, args: p.arguments })
         return
       }
@@ -643,6 +678,33 @@ export class TurnRunner {
       const answer = q.question && msg.ok ? msg.answers?.choice?.answers?.[0] : msg.text
       guard(typeof answer === 'string' && answer.length <= (q.question ? 4000 : 100000))
       result = { success: msg.ok === true, contentItems: [{ type: 'inputText', text: answer }] }
+      if (msg.image !== undefined) {
+        guard(
+          r.computer &&
+            r.images &&
+            ['read_document', 'test_local_page'].includes(q.tool) &&
+            msg.ok === true &&
+            typeof msg.image === 'string' &&
+            msg.image.length <= 3000000,
+          '此工具不接受图像',
+        )
+        const url = msg.image
+        guard(
+          /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(url),
+          '仅支持本机编码的图像',
+        )
+        const data = Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
+        guard(
+          (url.startsWith('data:image/png;') &&
+            data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') ||
+            (url.startsWith('data:image/jpeg;') && data.subarray(0, 3).toString('hex') === 'ffd8ff') ||
+            (url.startsWith('data:image/webp;') &&
+              data.subarray(0, 4).toString() === 'RIFF' &&
+              data.subarray(8, 12).toString() === 'WEBP'),
+          '图像格式不一致',
+        )
+        result.contentItems.push({ type: 'inputImage', imageUrl: url })
+      }
     } else if (q.method === 'item/tool/requestUserInput') {
       guard(msg.answers && typeof msg.answers === 'object' && JSON.stringify(msg.answers).length < 12000)
       result = { answers: msg.ok === true ? msg.answers : {} }

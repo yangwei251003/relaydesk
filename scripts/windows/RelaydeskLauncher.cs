@@ -75,7 +75,7 @@ internal static class RelaydeskLauncher {
       using(var p=Process.Start(start)) {
         var errors=p.StandardError.ReadToEndAsync();
         var output=p.StandardOutput.ReadToEndAsync();
-        if(!p.WaitForExit(36000))throw new InvalidOperationException("启动超时，请确认本机端口及应用权限。");
+        if(!p.WaitForExit(70000))throw new InvalidOperationException("启动超时，请确认本机端口及应用权限。");
         if(p.ExitCode!=0){
           string text=errors.Result.Trim();
           if(!checkOnly)MessageBox.Show(text.Length>0&&text.Length<260?text:"启动未完成，请检查端口、权限与解压目录。",Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);
