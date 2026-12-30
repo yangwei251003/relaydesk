@@ -34,6 +34,12 @@ try {
   await input.fill(draft)
   await btn('使用这台电脑').click()
   await btn('开启本机访问', dialog).waitFor()
+  assert(await dialog.getByRole('checkbox', { name: /自动批准常规操作/ }).isChecked())
+  const prefs = dialog.getByRole('checkbox', { name: /按任务自动选择/ })
+  await prefs.uncheck()
+  await wait(() => fx.session().opts.routing.read() === false)
+  await prefs.check()
+  await wait(() => fx.session().opts.routing.read() === true)
   await shot('grant', dialog)
   await page.setViewportSize({ width: 390, height: 770 })
   await shot('grant-mobile', dialog)
@@ -258,8 +264,8 @@ try {
       mobile: true,
       screenshot: true,
     })
-    await btn('允许一次', dialog).click()
     const check = await pageResult
+    assert.equal(await btn('允许一次', dialog).count(), 0)
     const report = JSON.parse(check[0].text)
     assert.equal(report.steps.filter((x) => x.passed).length, 3, JSON.stringify(report))
     assert.equal(report.viewport.width, 390)
@@ -355,6 +361,64 @@ try {
   assert.equal(fx.session().logs.logs.size, 0)
   console.log(
     'PASS stale grants and legacy host blocked, live revoke stops process and clears local logs',
+  )
+  await wait(() => !fx.session().queued)
+  await btn('添加附件或技能').click()
+  await btn('本机访问与工具检测').click()
+  await btn('开启本机访问', dialog).click()
+  await wait(() => fx.session().locations)
+  const skills = join(fx.home, '.agents', 'skills', 'proof-check')
+  mkdirSync(skills, { recursive: true })
+  writeFileSync(
+    join(skills, 'SKILL.md'),
+    '---\nname: proof-check\ndescription: Confirm the result\n---\nRead back the resulting title and verify the result with the visible page text. QA-SKILL-LOADED.',
+  )
+  await input.fill('使用 proof-check 和浏览器查看网页，并核对项目脚本')
+  await btn('发送任务').click()
+  await wait(() => getRpc()?.calls.filter((x) => x.method === 'turn/start').length >= 4)
+  const active = getRpc(),
+    specs = active.calls.filter((x) => x.method === 'thread/start').at(-1).params.dynamicTools
+  assert(specs.some((x) => x.name === 'browser_page'))
+  assert(specs.some((x) => x.name === 'call_device_plugin'))
+  assert(!specs.some((x) => x.name === 'window_view'))
+  assert(
+    JSON.stringify(active.calls.filter((x) => x.method === 'turn/start').at(-1)).includes(
+      'QA-SKILL-LOADED',
+    ),
+  )
+  const plugin = await active.invoke('call_device_plugin', {
+    action: 'workspace.environment',
+    arguments_json: '{}',
+  })
+  assert.equal(plugin.success, true, plugin.contentItems[0].text)
+  const controlled = fx.session().browser
+  controlled.options = {
+    headless: true,
+    resource: async () => ({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><title>页面验证</title><button onclick="this.innerText=42">计算</button>',
+    }),
+  }
+  const result = await active.invoke('browser_page', {
+    operation: 'open',
+    url: 'https://fixture.test/',
+    browser: 'auto',
+    screenshot: true,
+  })
+  assert.equal(result.success, true, result.contentItems[0].text)
+  const view = JSON.parse(result.contentItems[0].text)
+  assert.equal(view.title, '页面验证')
+  assert.equal(result.contentItems[1].type, 'inputImage')
+  const after = await active.invoke('browser_page', { operation: 'click', target: view.targets[0].id })
+  assert.equal(JSON.parse(after.contentItems[0].text).visibleText, '42')
+  active.complete()
+  await btn('停止任务').waitFor({ state: 'hidden' })
+  assert(controlled.active)
+  await btn('收回本机访问').first().click()
+  await wait(() => !controlled.active)
+  console.log(
+    'PASS native routing preference toggled, personal skill, automatic plugin invocation, browser screenshot, click, verified result, revoke',
   )
   assert.deepEqual(errors, [])
   console.log('PASS revoke clears external browsing, trust and dynamic tools')

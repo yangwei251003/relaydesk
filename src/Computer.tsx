@@ -10,7 +10,6 @@ import {
   HardDrive,
   Laptop,
   Search,
-  Terminal,
 } from 'lucide-react'
 import type { Desk } from './useDesk'
 import { Modal, spin } from './visual'
@@ -55,7 +54,7 @@ export function ComputerPanel({ d }: { d: Desk }) {
           </span>
           <div>
             <strong>{d.device?.name || '这台电脑'}</strong>
-            <small>{d.env?.os || '本机执行'} · 副机工作台 1.4.0</small>
+            <small>{d.env?.os || '本机执行'} · 副机工作台 1.5.0</small>
           </div>
           <b className={on ? 'allowed' : ''}>{on ? '已开启' : d.project ? '仅项目' : '未开启'}</b>
         </div>
@@ -68,7 +67,7 @@ export function ComputerPanel({ d }: { d: Desk }) {
         {on ? (
           <>
             <p>
-              执行模式可跨目录工作。切换项目、关闭此标签或连接失效后，需重新开启。问答、规划、审查仍只读当前项目。
+              执行模式可跨目录工作。切换项目、关闭此标签或断开连接会收回授权。问答、规划和审查仍只读当前项目。
             </p>
             <div className="place-labels">
               {d.places.map((key) => (
@@ -96,38 +95,68 @@ export function ComputerPanel({ d }: { d: Desk }) {
             </div>
           </>
         ) : (
-          <>
-            <p>开启后，可以在对话里直接指定这台电脑上的文件和程序，不必来回切换项目。</p>
-            <div className="scope-row">
-              <FolderOpen />
-              <div>
-                <strong>跨目录读写</strong>
-                <small>可在本地磁盘查找、读取、创建和修改文件。敏感目录、凭据和系统保护仍有效。</small>
-              </div>
-            </div>
-            <div className="scope-row">
-              <Terminal />
-              <div>
-                <strong>用这台电脑运行任务</strong>
-                <small>自动执行常用开发工具和已选插件。自定义程序、移动和回收等操作另行确认。</small>
-              </div>
-            </div>
-            <div className="scope-row">
-              <AppWindow />
-              <div>
-                <strong>使用本机软件</strong>
-                <small>可查询已安装应用和设备。操作窗口需要你选定目标。</small>
-              </div>
-            </div>
-            <div className="computer-warning">
-              <strong>仅对可信任务开启</strong>
-              <p>
-                当前标签会自动批准跨目录读写及开发命令。程序拥有当前系统用户的权限，也可能联网。任务所需的内容和结果将经主机发给模型。
-              </p>
-              <p>关闭标签、断开或切换项目后失效，主机不能代你开启。</p>
-            </div>
-          </>
+          <p>可以在对话中直接指定本地路径，查找和修改项目外的文件，用这台电脑运行任务。</p>
         )}
+        <div className="device-options">
+          <label>
+            <input
+              type="checkbox"
+              checked={d.routine}
+              disabled={on || locked}
+              onChange={(e) => d.setRoutine(e.target.checked)}
+            />
+            <span>
+              <strong>自动批准常规操作</strong>
+              <small>
+                打开常用软件和文档、移动文件、构建工程、测试本机页面。回收文件、陌生程序和敏感操作仍需确认。
+              </small>
+            </span>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={d.browserControl && d.nativeAutomation}
+              disabled={on || locked || !d.nativeAutomation}
+              onChange={(e) => d.setBrowserControl(e.target.checked)}
+            />
+            <span>
+              <strong>操作浏览器和选定窗口</strong>
+              <small>
+                {d.nativeAutomation
+                  ? '用独立 Edge 或 Chrome 窗口浏览公共网页。选择 Windows 窗口后，本次任务还能读取画面和点击鼠标。'
+                  : '请将主机升级到 1.5，启用页面读回和窗口画面。'}
+              </small>
+            </span>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={d.routing}
+              disabled={d.busy || d.computerBusy || !d.routingRule}
+              onChange={(e) => d.changeRouting(e.target.checked)}
+            />
+            <span>
+              <strong>按任务自动选择工具、插件和技能</strong>
+              <small>写入副机全局记忆，所有项目共用。只匹配本机已安装的个人技能和已配置工具。</small>
+            </span>
+          </label>
+          {d.routingRule && (
+            <details>
+              <summary>副机全局记忆 · {d.routing ? '已启用' : '已停用'}</summary>
+              <p>{d.routingRule}</p>
+            </details>
+          )}
+        </div>
+        {!on && (
+          <div className="computer-warning">
+            <strong>仅对可信任务开启</strong>
+            <p>
+              当前标签会自动批准跨目录读写和常用开发命令。程序可用你的系统权限运行和联网。任务所需的文件、页面、窗口画面和结果会经主机发给模型。
+            </p>
+            <p>关闭标签、断开连接或切换项目后授权失效。主机不能代你开启。</p>
+          </div>
+        )}
+        {on && d.hasWindows && <Openness d={d} />}
         {on && d.hasWindows && <Inventory d={d} />}
         <div className="work-location">
           <HardDrive size={14} />
@@ -412,5 +441,38 @@ function Inventory({ d }: { d: Desk }) {
         </>
       )}
     </section>
+  )
+}
+
+const groupStatus: Record<string, string> = {
+  busy: '正在检查，请留意 Windows 的系统提示…',
+  missing: '未找到 Siemens TIA Openness 组。请检查是否安装了 TIA Openness 组件。',
+  active: '当前 Windows 登录已具备组权限。导入工程仍需核实博途版本和应用授权。',
+  absent: '当前用户不在 Siemens TIA Openness 组。可在本机请求加入。',
+  relogin: '组成员已确认。保存工作并注销 Windows，重新登录后权限才会生效。',
+  cancelled: '已取消系统确认。没有重试。',
+  failed: '未能确认组权限。请检查 Windows 组管理服务与管理员授权。',
+}
+function Openness({ d }: { d: Desk }) {
+  return (
+    <details className="device-openness">
+      <summary>博途 TIA Openness 权限</summary>
+      <p>
+        {groupStatus[d.openness] ||
+          '检查当前 Windows 用户是否有权使用博途开放接口。检查时不会修改系统。'}
+      </p>
+      <button
+        className="secondary"
+        disabled={d.busy || d.openness === 'busy'}
+        onClick={() => d.checkOpenness('check')}
+      >
+        检查当前用户
+      </button>
+      {d.openness === 'absent' && (
+        <button className="secondary" disabled={d.busy} onClick={() => d.checkOpenness('join')}>
+          请求管理员授权加入组
+        </button>
+      )}
+    </details>
   )
 }

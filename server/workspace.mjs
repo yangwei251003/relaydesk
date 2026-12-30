@@ -25,7 +25,7 @@ import { guard, secret, sha, DeskError } from './guards.mjs'
 const LIMIT = 500000
 const untrusted = /[\\:\x00-\x1f\x7f*?"<>|\u202a-\u202e\u2066-\u2069]|[ .]$/
 const protectedName =
-  /^(?:con|prn|aux|nul|com\d|lpt\d|\.gnupg|\.docker|\.kube|\.config|\.gitconfig|\.git-credentials|\.vscode|\.cursor|\.idea|\.agent[s]?|\.azure|\.local|\.pki|\.direnv|secrets?(?:\..*)?|\.htpasswd|\.authinfo|\.bash_history|\.zsh_history|relay-private\.key|device\.pem|connection\.json|devices\.sqlite(?:-.*)?|db-recovery\.dpapi|open\.html|.*\.(?:kdbx|p8|jks|ppk))$/i
+  /^(?:con|prn|aux|nul|com\d|lpt\d|\.gnupg|\.docker|\.kube|\.config|\.gitconfig|\.git-credentials|\.vscode|\.cursor|\.idea|\.agent[s]?|\.azure|\.local|\.pki|\.direnv|secrets?(?:\..*)?|\.htpasswd|\.authinfo|\.bash_history|\.zsh_history|relay-private\.key|device\.pem|connection\.json|routing\.json|plugins\.json|devices\.sqlite(?:-.*)?|db-recovery\.dpapi|open\.html|.*\.(?:kdbx|p8|jks|ppk))$/i
 export function safeComponent(s) {
   return (
     typeof s === 'string' &&
@@ -376,7 +376,7 @@ export function localSkills(root) {
           names.add(name)
           const id = secret(12),
             enabled = s.length <= 48000
-          if (enabled) bindings.set(id, { file, digest: sha(s) })
+          if (enabled) bindings.set(id, { file, digest: sha(s), personal: !root || path !== roots[0] })
           entries.push({
             id,
             name,

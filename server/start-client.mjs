@@ -21,7 +21,7 @@ try {
   // Accept two empty legacy directories on upgrade, never a host database.
   protectDirectory(
     dir,
-    /^(?:desktop\.ini|\.DS_Store|open\.html|empty|codex-logs|device\.pem|connection\.json|plugins\.json)$/,
+    /^(?:desktop\.ini|\.DS_Store|open\.html|empty|codex-logs|device\.pem|connection\.json|plugins\.json|routing\.json)$/,
   )
   running = await startClient({
     dist,

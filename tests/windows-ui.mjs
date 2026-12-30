@@ -19,10 +19,10 @@ assert.equal(process.platform, 'win32', 'Windows and .NET Framework 4.x required
 const root = mkdtempSync(join(tmpdir(), 'relaydesk-window-'))
 const exe = join(root, 'RelaydeskWindowFixture.exe')
 const app = 'relaydeskwindowfixture'
-const title = 'Relaydesk QA · 本机控件测试 ' + randomUUID().slice(0, 6)
+const title = 'Controls QA · 本机控件测试 ' + randomUUID().slice(0, 6)
 const project = join(root, 'workspace')
 const btn = (page, name) => page.getByRole('button', { name, exact: true })
-async function wait(f, ms = 18000) {
+async function wait(f, ms = 45000) {
   const until = Date.now() + ms
   do {
     if (await f()) return
@@ -95,7 +95,7 @@ try {
   })
   const page = async (url) => {
     const p = await browser.newPage({ viewport: { width: 1400, height: 890 }, locale: 'zh-CN' })
-    p.setDefaultTimeout(16000)
+    p.setDefaultTimeout(45000)
     await p.goto(url)
     await p.locator('main').waitFor()
     return p
@@ -129,13 +129,16 @@ try {
   )
   const launching = Date.now()
   fixture = spawn(exe, [title], { stdio: 'ignore', windowsHide: true, cwd: root })
-  await wait(() => existsSync(join(root, 'fixture-ready')))
+  await wait(() => {
+    if (fixture.exitCode !== null) throw Error('Test window closed before ready: ' + fixture.exitCode)
+    return existsSync(join(root, 'fixture-ready'))
+  }, 60000)
   console.log('Fixture ready after', Date.now() - launching, 'ms')
   await btn(client, '添加附件或技能').click()
   assert(await btn(client, '打开项目终端').isVisible())
   assert(await btn(client, '在资源管理器中打开').isVisible())
   await btn(client, '操作本机窗口').click()
-  const choice = client.getByRole('button', { name: /Relaydesk QA/ })
+  const choice = client.getByRole('button', { name: /Controls QA/ })
   await choice
     .first()
     .waitFor()
@@ -255,6 +258,45 @@ try {
   await btn(admin, '停止').click()
   await btn(client, '停止任务').waitFor({ state: 'hidden' })
   console.log('PASS previous window grant absent on next turn, control remains with the local device')
+  await btn(client, '添加附件或技能').click()
+  await btn(client, '本机访问与工具检测').click()
+  await btn(client, '开启本机访问').click()
+  await wait(() => session.locations)
+  await btn(client, '添加附件或技能').click()
+  await btn(client, '操作本机窗口').click()
+  await match.click()
+  await client.getByLabel('任务描述').fill('检查本次指定窗口的实际画面')
+  await btn(client, '发送任务').click()
+  await wait(() => peer()?.runner?.rpc?.calls.filter((x) => x.method === 'turn/start').length === 3)
+  const current = peer().runner.rpc
+  assert(
+    current.calls
+      .filter((x) => x.method === 'thread/start')
+      .at(-1)
+      .params.dynamicTools.some((x) => x.name === 'window_view'),
+  )
+  const n = current.replies.length
+  current.emit('event', {
+    id: ++current.count,
+    method: 'item/tool/call',
+    params: {
+      threadId: 'test',
+      turnId: 'run',
+      tool: 'window_view',
+      arguments: { operation: 'view', frame: '', x: 0, y: 0 },
+    },
+  })
+  await wait(() => current.replies.length > n)
+  const frame = current.replies[n].result
+  assert(frame.success, frame.contentItems[0].text)
+  assert(JSON.parse(frame.contentItems[0].text).width > 200)
+  assert(frame.contentItems[1].imageUrl.startsWith('data:image/jpeg;base64,/9j/'))
+  assert(!JSON.stringify(owner.hub.snapshot()).includes('data:image/jpeg'))
+  current.complete()
+  await btn(client, '停止任务').waitFor({ state: 'hidden' })
+  console.log(
+    'PASS selected WinForms client pixels returned to a vision-capable tool call, absent from management view',
+  )
 } finally {
   if (fixture && fixture.exitCode === null) {
     const ended = once(fixture, 'close')

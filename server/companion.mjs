@@ -1,3 +1,4 @@
+import { checkOpenness } from './openness.mjs'
 import { guard, safeMessage, secret, DeskError } from './guards.mjs'
 import { inspectWorkspace, propose, commitLocal } from './workspace.mjs'
 import { ComputerTurn } from './computer.mjs'
@@ -24,8 +25,10 @@ export class LocalTurn {
     trusted = false,
     locations,
     images = false,
+    automation = {},
     logs = new LogBook(),
   }) {
+    this.automation = automation
     this.trusted = trusted === true && mode === 'agent'
     this.serial = Promise.resolve()
     this.tools = tools
@@ -80,7 +83,11 @@ export class LocalTurn {
     this.pending.set(id, { ...job, remote: request.id })
     // Only the authenticated local UI can opt into a trusted project. Never
     // take consent from a model, project file, remote peer or task arguments.
-    if (this.trusted && ['file', 'command', 'plugin'].includes(job.kind)) {
+    if (
+      this.trusted &&
+      (['file', 'command', 'plugin'].includes(job.kind) ||
+        (job.kind === 'computer' && job.routine === true && this.automation.routine === true))
+    ) {
       this.schedule(id, this.pending.get(id))
       return
     }
@@ -93,12 +100,14 @@ export class LocalTurn {
         this.emit({
           type: 'localActivity',
           label:
-            '完全访问 · ' +
-            (job.kind === 'file'
-              ? '写入 ' + job.proposal.path
-              : job.kind === 'command'
-                ? '运行 ' + job.plan.program
-                : job.job.plugin.name + ' / ' + job.job.name),
+            job.kind === 'computer'
+              ? '已自动批准 · ' + job.summary
+              : '完全访问 · ' +
+                (job.kind === 'file'
+                  ? '写入 ' + job.proposal.path
+                  : job.kind === 'command'
+                    ? '运行 ' + job.plan.program
+                    : job.job.plugin.name + ' / ' + job.job.name),
         })
         await this.answer({ id, ok: true })
       })
@@ -184,19 +193,25 @@ export class LocalTurn {
       const args = typeof x.args === 'string' ? JSON.parse(x.args) : x.args
       guard(args && typeof args === 'object' && !Array.isArray(args))
       if (x.tool === 'get_capabilities') {
+        const tiaOpenness =
+          this.computer && this.automation.tia
+            ? await checkOpenness('check', this.controller.signal).catch(() => 'unknown')
+            : undefined
         this.result(
           x.id,
           true,
-          JSON.stringify(
-            await capabilities(this.cwd, {
+          JSON.stringify({
+            tiaOpenness,
+            ...(await capabilities(this.cwd, {
               mode: this.mode,
               tools: this.tools,
               trusted: this.trusted,
               locations: this.computer?.locations,
               machine: !!this.computer,
               checks: this.checks,
-            }),
-          ),
+              automation: this.automation,
+            })),
+          }),
         )
         return
       }

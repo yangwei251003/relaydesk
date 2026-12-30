@@ -264,6 +264,25 @@ export async function machineInfo(locations, a, signal) {
     topic === 'runtimes' ? await runtimes(locations.cwd, signal) : await queryWindows(topic, signal)
   signal?.throwIfAborted()
   if (topic === 'apps') {
+    if (win)
+      for (const [drive, root] of locations.places) {
+        if (!/^[a-z]$/i.test(drive)) continue
+        for (const base of ['Program Files', 'Program Files (x86)']) {
+          const folder = join(root, base, 'Siemens', 'Automation')
+          try {
+            for (const entry of readdirSync(folder, { withFileTypes: true }).slice(0, 150)) {
+              if (!entry.isDirectory() || !/^Portal V\d{1,2}(?:[._]\d+)?$/i.test(entry.name)) continue
+              const file = join(folder, entry.name, 'Bin', 'Siemens.Automation.Portal.exe')
+              if (validProgram(file))
+                items.push({
+                  name: 'Siemens TIA ' + entry.name + ' 博途',
+                  exe: file,
+                  source: '常用安装位置',
+                })
+            }
+          } catch {}
+        }
+      }
     for (const [name, path] of knownApps()) items.push({ name, exe: path, source: '常用安装位置' })
     for (const name of detectedTools) {
       try {
@@ -481,7 +500,15 @@ export async function verifyTools(cwd, names, signal) {
 }
 export async function capabilities(
   cwd,
-  { machine = false, mode = 'agent', tools = new Map(), trusted = false, locations, checks } = {},
+  {
+    machine = false,
+    mode = 'agent',
+    tools = new Map(),
+    trusted = false,
+    locations,
+    checks,
+    automation = {},
+  } = {},
 ) {
   await scanTools()
   const info = localEnvironment(cwd)
@@ -491,6 +518,14 @@ export async function capabilities(
     scope: machine ? 'computer' : 'project',
     canWrite: mode === 'agent',
     autoApprove: trusted,
+    ...(machine
+      ? {
+          routineApprovals: automation.routine === true,
+          automaticRouting: automation.routing === true,
+          controlledBrowser: !!automation.browser,
+          windowImage: !!automation.window,
+        }
+      : {}),
     locations: machine ? locations?.labels() : undefined,
     candidates: info.tools,
     allowed: info.tools.filter((x) => developerTools.includes(x)),

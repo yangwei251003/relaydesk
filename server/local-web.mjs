@@ -63,7 +63,7 @@ export function webPlan(a) {
   ].join('\n')
   return { url: url.href, origin: url.origin, viewport, action, screenshot, display }
 }
-function executable(chromium) {
+export function executable(chromium, choice = 'auto') {
   let paths = []
   if (process.platform === 'win32') {
     for (const dir of [
@@ -81,7 +81,18 @@ function executable(chromium) {
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     ]
-  else paths = ['/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium-browser']
+  else
+    paths = [
+      '/usr/bin/chromium',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/microsoft-edge',
+    ]
+  if (choice !== 'auto') {
+    const file = paths.find((p) => existsSync(p) && (choice === 'edge' ? /edge/i : /chrome/i).test(p))
+    guard(file, '未找到指定浏览器，请在本机安装该浏览器或改用自动选择')
+    return file
+  }
   return paths.find((p) => existsSync(p)) || chromium.executablePath()
 }
 export async function checkWeb(plan, signal) {

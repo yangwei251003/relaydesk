@@ -472,6 +472,7 @@ export class Hub {
       models: this.modelInfo.models,
       protocol: 2,
       nativeTools: p.kind === 'native' ? 1 : undefined,
+      nativeAutomation: p.kind === 'native' ? 1 : undefined,
       parallel: true,
       receiptHeartbeat: p.receiptHeartbeat,
       portable: this.portable.list(),

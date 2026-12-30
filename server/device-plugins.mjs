@@ -65,6 +65,9 @@ function loadConfig(file) {
       exe,
       args,
       tools: allowed,
+      autoTools: Array.isArray(server.autoTools)
+        ? server.autoTools.filter((k) => Object.hasOwn(allowed, k))
+        : [],
     })
   }
   return plugins
@@ -138,7 +141,7 @@ export function selectPlugins(ids, bindings, mode, windowGrant = null) {
   }
   guard(tools.size <= 24, '单次最多启用 24 个插件工具')
   const guidance = tools.size
-    ? 'Use call_device_plugin only with the following user-selected actions on this turn. Each action needs local approval. Supply arguments_json as JSON object text.\n' +
+    ? 'Use call_device_plugin only with the following actions enabled on this device for this turn. The local connector handles approvals. Supply arguments_json as JSON object text.\n' +
       [...tools].map(([name, t]) => name + ' — ' + t.description).join('\n')
     : ''
   return { skills, tools, guidance }

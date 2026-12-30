@@ -54,9 +54,41 @@ function expandArg(locations, value) {
   guard(!value.split(/[\\/]/).includes('..'), '跨目录请用已列出的位置或完整路径')
   return value
 }
-// Development tools with the ordinary project argument policy use the local
-// grant. Custom executables, cross-location arguments and Git mutations always
-// present the exact command and working directory on the originating machine.
+// Only an installed GUI with a known identity qualifies. A file name or a
+// launchKey from the registry alone is insufficient (e.g. Downloads/Code.exe).
+export function routineApp(plan) {
+  if (plan.args.length) return false
+  const file = plan.exe.replaceAll('\\', '/')
+  if (
+    /^[A-Z]:\/Program Files(?: \(x86\))?\/Siemens\/Automation\/Portal V\d{1,2}(?:[._]\d+)?\/Bin\/Siemens\.Automation\.Portal\.exe$/i.test(
+      file,
+    )
+  )
+    return true
+  if (
+    /^[A-Z]:\/Program Files(?: \(x86\))?\/(?:Microsoft\/Edge\/Application\/msedge|Google\/Chrome\/Application\/chrome)\.exe$/i.test(
+      file,
+    )
+  )
+    return true
+  if (/^\/usr\/bin\/(?:gedit|kate|libreoffice|chromium|google-chrome)$/.test(file)) return true
+  if (!windows) return false
+  const program = basename(plan.exe).replace(/\.exe$/i, '')
+  return !/cli$/i.test(program) && validProgram(standardApp(program)) === plan.exe
+}
+export function routineCommand(plan, a) {
+  if (!developerTools.includes(a.program) || a.program === 'git' || !plan.args.length || a.interactive)
+    return false
+  // Revalidate the original developer-tool argument policy before allowing
+  // an absolute file operand. The real paths have already passed Locations.
+  try {
+    const args = plan.args.map((x) => (isAbsolute(x) ? 'input-file' : x))
+    const checked = planCommand(plan.cwd, { program: a.program, args })
+    return validProgram(checked.file) === plan.exe && plan.args.some(isAbsolute)
+  } catch {
+    return false
+  }
+}
 export function machinePlan(locations, a, gui = false) {
   const directory = locations.directory(a.cwd || '@project')
   const cwd = directory.path

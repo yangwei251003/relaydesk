@@ -142,6 +142,12 @@ export function useDesk(pane: Pane) {
   const [computer, setComputer] = useState(false)
   const [computerBusy, setComputerBusy] = useState(false)
   const [advanced, setAdvanced] = useState(false)
+  const [nativeAutomation, setNativeAutomation] = useState(false)
+  const [routine, setRoutine] = useState(true)
+  const [browserControl, setBrowserControl] = useState(true)
+  const [routing, setRouting] = useState(true)
+  const [routingRule, setRoutingRule] = useState('')
+  const [openness, setOpenness] = useState('')
   const [places, setPlaces] = useState<string[]>([])
   const [capabilities, setCapabilities] = useState<Wire>()
   const [liveLog, setLiveLog] = useState<Wire>()
@@ -150,6 +156,7 @@ export function useDesk(pane: Pane) {
   const [jump, setJump] = useState<{ path: string }>()
   const [more, setMore] = useState<Record<string, number | null>>({})
   function clearComputer() {
+    setOpenness('')
     setComputer(false)
     setComputerBusy(false)
     setCapabilities(undefined)
@@ -349,7 +356,16 @@ export function useDesk(pane: Pane) {
       stopping.current = true
       setPaused(true)
     }
-    if (send({ type: 'computerAccess', id: computerId, scope: project?.path, enable: !computer })) {
+    if (
+      send({
+        type: 'computerAccess',
+        id: computerId,
+        scope: project?.path,
+        enable: !computer,
+        routine,
+        browser: browserControl && nativeAutomation,
+      })
+    ) {
       setComputerBusy(true)
       if (computer) close()
     }
@@ -1723,6 +1739,9 @@ export function useDesk(pane: Pane) {
         if (native) {
           setComputerId(m.computerId || '')
           setAdvanced(m.advanced === true)
+          setNativeAutomation(m.nativeAutomation === true)
+          setRouting(m.routing !== false)
+          setRoutingRule(m.rule || '')
         }
         setRecovery('')
         availableSkills(m.portable)
@@ -1769,6 +1788,15 @@ export function useDesk(pane: Pane) {
           lastEvent.current = Date.now()
           setBusyText('加密传输中 · 剩余 ' + Math.ceil(m.remaining / 1024) + ' KB')
         }
+        break
+      case 'routing':
+        if (native) {
+          setRouting(m.enabled === true)
+          setRoutingRule(m.rule || '')
+        }
+        break
+      case 'openness':
+        if (native && computer) setOpenness(m.state)
         break
       case 'computerReady':
         if (native) setComputerId(m.id || '')
@@ -2026,6 +2054,7 @@ export function useDesk(pane: Pane) {
         }
         break
       case 'error':
+        if (m.at === 'openness') setOpenness('failed')
         if (m.at === 'steer') {
           recoverSteer()
           break
@@ -2369,6 +2398,29 @@ export function useDesk(pane: Pane) {
     computer,
     computerBusy,
     advanced,
+    nativeAutomation,
+    routine,
+    setRoutine,
+    browserControl,
+    setBrowserControl,
+    routing,
+    routingRule,
+    changeRouting(enabled: boolean) {
+      if (canComputer && !busy) send({ type: 'routing', id: computerId, enabled })
+    },
+    openness,
+    checkOpenness(action: 'check' | 'join') {
+      if (!computer || !native || !hasWindows || busy || openness === 'busy') return
+      if (
+        action === 'join' &&
+        (openness !== 'absent' ||
+          !window.confirm(
+            '只将当前 Windows 用户加入本机 Siemens TIA Openness 组。该组允许程序通过 Openness 操作博途工程。接下来可能显示 Windows 管理员确认。继续吗？',
+          ))
+      )
+        return
+      if (send({ type: 'openness', scope: project?.path, id: computerId, action })) setOpenness('busy')
+    },
     places,
     capabilities,
     probeTools,

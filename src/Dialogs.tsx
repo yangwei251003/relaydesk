@@ -705,9 +705,11 @@ export function Dialogs({ d }: { d: Desk }) {
               <strong>选择一个窗口，仅用于下一次任务</strong>
               <p>
                 选择后切换到执行模式。
-                {d.trusted
-                  ? '已开启自动审批，本次可直接操作选定窗口。'
-                  : '读取控件、点击或填写时会在此电脑上确认。'}
+                {d.computer && d.browserControl && d.nativeAutomation
+                  ? '本次可读取所选窗口的控件和画面，并用鼠标点击。画面会交给模型，请先关闭敏感内容。'
+                  : d.trusted
+                    ? '已开启自动审批，本次可直接操作选定窗口的控件。'
+                    : '读取控件、点击或填写时会在此电脑上确认。'}
               </p>
             </div>
           </div>
@@ -1143,7 +1145,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.4.0 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.5.0 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>

@@ -52,7 +52,8 @@ try {
       $app=$p.ProcessName.ToLowerInvariant()
       if ($p.SessionId -ne $here) {continue}
       if ($q.op -eq 'list') {
-        if ($q.apps -cnotcontains $app) {continue}
+        if ($q.broad -ne $true -and $q.apps -cnotcontains $app) {continue}
+        if ($q.broad -and $app -match '^(cmd|pwsh|powershell|consent|mmc|taskmgr|explorer|conhost|regedit|windowsterminal|credentialuibroker)$') {continue}
       } elseif ($app -cne $q.app) {continue}
       $title=Short-Label $c.Name 140
       if (-not $title) {continue}
@@ -69,10 +70,10 @@ try {
     }catch{continue}
   }
   if ($q.op -eq 'list') {Return-Result $rows.ToArray()}
-  if ($null -eq $win -or $q.op -notin @('inspect','act','preview')) {Stop-Request 'changed'}
+  if ($null -eq $win -or $q.op -notin @('inspect','act','preview','view','click')) {Stop-Request 'changed'}
 
-  if ($q.op -eq 'preview') {
-    # Only an explicit, local preview of the chosen client area. No desktop DC.
+  if ($q.op -in @('preview','view','click')) {
+    # Only the selected client area, never the desktop DC.
     try {
       $lock=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsPasswordProperty,$true)
       if ($null -ne $win.FindFirst([Windows.Automation.TreeScope]::Descendants,$lock)) {Stop-Request 'private'}
@@ -85,11 +86,54 @@ public static class WindowView {
   [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr target);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr target,out Rect rect);
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct Input {
+    public uint type; public Mouse mouse;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct Mouse {
+    public int dx,dy; public uint data,flags,time; public UIntPtr extra;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct LastInput { public uint size,time; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput data);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr w, ref Point point);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, uint flags);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
+  [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] data, int size);
+  public static bool Idle() {
+    var info=new LastInput {size=8};
+    if(!GetLastInputInfo(ref info) || unchecked((uint)Environment.TickCount-info.time)<700) return false;
+    foreach(int k in new int[]{1,2,4,16,17,18,91,92}) if(GetAsyncKeyState(k)<0) return false;
+    return true;
+  }
+  public static bool SameWindow(IntPtr w,Point pt,uint pid) {
+    uint owner;
+    IntPtr child=WindowFromPoint(pt);
+    return w==GetForegroundWindow() && GetAncestor(child,2)==w && GetWindowThreadProcessId(child,out owner)!=0 && owner==pid;
+  }
+  public static bool Click(IntPtr w,int x,int y,uint pid,int width,int height) {
+    Rect r; Point actual;
+    var pt=new Point{X=x,Y=y};
+    if(!Idle() || x<0 || y<0 || x>=width || y>=height || !GetClientRect(w,out r) || r.Right!=width || r.Bottom!=height ||
+       !ClientToScreen(w,ref pt) || !SameWindow(w,pt,pid) || !SetCursorPos(pt.X,pt.Y)) return false;
+    if(!GetCursorPos(out actual) || actual.X!=pt.X || actual.Y!=pt.Y || !SameWindow(w,actual,pid))return false;
+    Input[] clicks={new Input{mouse=new Mouse{flags=2}},new Input{mouse=new Mouse{flags=4}}};
+    return SendInput(2,clicks,Marshal.SizeOf(typeof(Input)))==2;
+  }
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr target,IntPtr dc,uint flags);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr target,out uint pid);
 }
 "@
       $handle=[IntPtr]$win.Current.NativeWindowHandle
+      if ($q.op -eq 'click' -and [WindowView]::GetForegroundWindow() -ne $handle) {
+        $front=[Windows.Automation.AutomationElement]::FromHandle([WindowView]::GetForegroundWindow())
+        if (-not [WindowView]::Idle() -or $front.Current.Name -notmatch 'Relaydesk' -or -not [WindowView]::SetForegroundWindow($handle)) {Stop-Request 'focus'}
+        Start-Sleep -Milliseconds 260
+      }
       # Match the application's DPI mode before measuring and painting it.
       try {$null=[WindowView]::SetThreadDpiAwarenessContext([WindowView]::GetWindowDpiAwarenessContext($handle))} catch {}
       $rect=New-Object WindowView+Rect
@@ -111,12 +155,28 @@ public static class WindowView {
       $view=[Drawing.Bitmap]::new($frame,[int]($w*$scale),[int]($h*$scale))
       $frame.Dispose()
       $stream=[IO.MemoryStream]::new()
+      $vw=$view.Width; $vh=$view.Height
       $view.Save($stream,[Drawing.Imaging.ImageFormat]::Jpeg)
       $view.Dispose()
       if ($stream.Length -gt 1800000) {Stop-Request 'preview'}
       $encoded=[Convert]::ToBase64String($stream.ToArray())
       $stream.Dispose()
-      Return-Result @($encoded)
+      if($q.op -eq 'preview'){Return-Result @($encoded)}
+      $stamp=Protect-Id $encoded
+      if($q.op -eq 'view'){Return-Result @(@{image=$encoded;w=$vw;h=$vh;width=$w;height=$h;stamp=$stamp})}
+      if($q.stamp -cne $stamp -or $q.width -ne $w -or $q.height -ne $h){Stop-Request 'stale'}
+      $cx=[int][Math]::Floor(($q.x+0.5)*$w/$vw)
+      $cy=[int][Math]::Floor(($q.y+0.5)*$h/$vh)
+      if($cx -lt 0 -or $cx -ge $w -or $cy -lt 0 -or $cy -ge $h -or [WindowView]::GetForegroundWindow() -ne $handle){Stop-Request 'focus'}
+      $pt=[WindowView+Point]::new()
+      $pt.X=$cx; $pt.Y=$cy
+      $root=[Windows.Automation.AutomationElement]::FromHandle($handle)
+      if($root.Current.Name -cne $fullTitle -or -not $root.Current.IsEnabled -or $root.Current.IsOffscreen){Stop-Request 'changed'}
+      if(-not [WindowView]::ClientToScreen($handle,[ref]$pt)){Stop-Request 'focus'}
+      $hit=[Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($pt.X,$pt.Y))
+      if(-not $hit -or $hit.Current.ProcessId -ne $appId -or $hit.Current.IsPassword -or -not $hit.Current.IsEnabled -or $hit.Current.Name -match 'password|credential|verify|sign in|sign out|delete|transfer|checkout|purchase|submit|send|allow|permission|登录|验证码|密码|口令|删除|购买|付款|支付|提交|转账|发送|允许|授权|管理员|执行下载|烧录|下载到设备|运行CPU'){Stop-Request 'private'}
+      if(-not [WindowView]::Click($handle,$cx,$cy,$appId,$w,$h)){Stop-Request 'focus'}
+      Return-Result @(@{clicked=$true;method='Windows SendInput'})
     } catch {Stop-Request 'preview'}
   }
   $walker=[Windows.Automation.TreeWalker]::ControlViewWalker

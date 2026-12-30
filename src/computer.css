@@ -395,3 +395,59 @@
   flex: none;
   font-size: 12px;
 }
+
+.device-options {
+  margin: 12px 0;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line, #8884);
+  border-radius: 14px;
+}
+.device-options label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.device-options label span {
+  min-width: 0;
+}
+.device-options input[type='checkbox'] {
+  accent-color: #128266;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 3px 0 0;
+}
+.device-options small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.55;
+  opacity: 0.76;
+  margin-top: 2px;
+}
+.device-options summary,
+.device-openness summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.device-options details {
+  margin-left: 26px;
+}
+.device-options details p,
+.device-openness p {
+  font-size: 13px;
+  margin: 6px 0;
+  line-height: 1.6;
+}
+.device-openness {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #8884);
+}
+.device-openness button {
+  margin: 6px 6px 0 0;
+}

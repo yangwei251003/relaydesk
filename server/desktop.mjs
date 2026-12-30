@@ -142,7 +142,7 @@ export function runWindowBridge(request, signal) {
     let done = false,
       buf = ''
     const abort = () => finish('本机窗口操作已取消')
-    const timer = setTimeout(() => finish('窗口响应超时，请先确认应用当前状态'), 14500)
+    const timer = setTimeout(() => finish('窗口响应超时，请先确认应用当前状态'), 30000)
     function finish(message, result) {
       if (done) return
       done = true
@@ -156,7 +156,8 @@ export function runWindowBridge(request, signal) {
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (data) => {
       buf += data
-      if (buf.length > (request.op === 'preview' ? 2600000 : 240000)) finish('本机窗口包含过多控件')
+      if (buf.length > (['preview', 'view'].includes(request.op) ? 2600000 : 240000))
+        finish('本机窗口包含过多控件')
     })
     child.stderr.resume()
     child.stdin.on('error', () => finish('本机窗口服务已停止'))
@@ -167,15 +168,19 @@ export function runWindowBridge(request, signal) {
         const value = JSON.parse(buf.trim())
         if (code !== 0 || value.ok !== true) {
           finish(
-            value.code === 'private'
-              ? '所选窗口含密码控件，已阻止截图。'
-              : value.code === 'preview'
-                ? '此应用不支持窗口截图。请手动添加所需图片。'
-                : value.code === 'changed'
-                  ? '所选窗口或控件已变化，请重新选择或读取。'
-                  : value.code === 'unverified'
-                    ? '无法核实操作结果，请先在本机查看窗口，勿重复操作。'
-                    : '当前窗口无法使用 Windows 辅助功能，请选择普通权限的受支持应用。',
+            value.code === 'focus'
+              ? '目标被遮挡或用户正在操作。请让目标窗口保持在前台，再读取画面。'
+              : value.code === 'stale'
+                ? '点击位置已变化，本次未点击。请重新读取画面。'
+                : value.code === 'private'
+                  ? '所选窗口含密码控件，已阻止截图。'
+                  : value.code === 'preview'
+                    ? '此应用不支持窗口截图。请手动添加所需图片。'
+                    : value.code === 'changed'
+                      ? '所选窗口或控件已变化，请重新选择或读取。'
+                      : value.code === 'unverified'
+                        ? '无法核实操作结果，请先在本机查看窗口，勿重复操作。'
+                        : '当前窗口无法使用 Windows 辅助功能，请选择普通权限的受支持应用。',
           )
         } else finish('', value.rows)
       } catch {
@@ -193,22 +198,33 @@ export class WindowChoices {
     this.bridge = bridge
     this.clock = clock
     this.apps = new Set(apps)
+    this.includeOthers = apps === supported
   }
   clear() {
     this.#items.clear()
     this.#generation++
   }
-  async list(signal) {
+  async list(signal, broad = false) {
+    broad = broad && this.includeOthers
     this.clear()
     const generation = this.#generation
-    const rows = await this.bridge({ op: 'list', apps: [...this.apps] }, signal)
+    const rows = await this.bridge(
+      { op: 'list', apps: [...this.apps], ...(broad ? { broad: true } : {}) },
+      signal,
+    )
     signal?.throwIfAborted()
     guard(generation === this.#generation && Array.isArray(rows), '窗口列表已过期')
     const items = []
     const expires = this.clock() + 300000
     for (const row of rows.slice(0, 32)) {
       if (
-        !this.apps.has(row?.app) ||
+        (!this.apps.has(row?.app) && !(broad && clean(row?.app, 100))) ||
+        /^(?:cmd|powershell(?:_ise)?|pwsh|windowsterminal|conhost|mmc|regedit|credentialuibroker|taskmgr|consent|logonui|winlogon|systemsettings|securityhealthsystray|mstsc|teamviewer|anydesk|keepass.*|bitwarden|1password|authenticator|explorer|shellexperiencehost|searchhost|startmenuexperiencehost)$/i.test(
+          row.app,
+        ) ||
+        /relaydesk|管理员|administrator|security prompt|账户控制|密碼|安全中心|windows security/i.test(
+          row.title,
+        ) ||
         !clean(row.title, 140) ||
         !clean(row.identity, 220) ||
         !row.identity ||
@@ -266,6 +282,93 @@ class WindowGrant {
   check() {
     guard(this.clock() < this.deadline, '本次窗口授权已到期，请重新选择窗口')
     guard(!this.#busy, '请等待上一项窗口操作完成')
+  }
+  #frame
+  async visual(a, signal) {
+    signal.throwIfAborted()
+    this.check()
+    const item = this.item
+    const frame = this.#frame
+    this.#frame = undefined
+    const view = a.operation === 'view'
+    if (!view)
+      guard(
+        a.operation === 'click' &&
+          frame &&
+          frame.version === this.#version &&
+          frame.until > this.clock() &&
+          frame.id === a.frame &&
+          Number.isInteger(a.x) &&
+          Number.isInteger(a.y) &&
+          a.x >= 0 &&
+          a.y >= 0 &&
+          a.x < frame.w &&
+          a.y < frame.h,
+        '请先读取选定窗口的最新画面，再使用画面内的坐标',
+      )
+    this.#targets.clear()
+    this.#version++
+    this.#busy = true
+    try {
+      const rows = await this.bridge(
+        {
+          op: a.operation,
+          app: item.app,
+          title: item.title,
+          identity: item.identity,
+          ...(view
+            ? {}
+            : { x: a.x, y: a.y, width: frame.width, height: frame.height, stamp: frame.stamp }),
+        },
+        signal,
+      )
+      signal.throwIfAborted()
+      const row = rows?.[0]
+      if (!view) {
+        guard(row?.clicked === true, '本次未点击，请重新读取窗口')
+        return {
+          report: {
+            clicked: true,
+            method: row.method,
+            verify: 'Read the window again to check the effect.',
+          },
+        }
+      }
+      guard(
+        row &&
+          typeof row.image === 'string' &&
+          row.image.length < 2500000 &&
+          /^\/9j\/[A-Za-z0-9+/]+=*$/.test(row.image) &&
+          [row.w, row.h, row.width, row.height].every(
+            (n) => Number.isInteger(n) && n > 0 && n <= 8192,
+          ) &&
+          clean(row.stamp, 120),
+        '窗口画面不可用',
+      )
+      const id = secret(15)
+      this.#frame = {
+        id,
+        version: this.#version,
+        until: this.clock() + 60000,
+        stamp: row.stamp,
+        width: row.width,
+        height: row.height,
+        w: row.w,
+        h: row.h,
+      }
+      return {
+        report: {
+          frame: id,
+          app: item.app,
+          width: row.w,
+          height: row.h,
+          coordinates: 'client image pixels, origin top left',
+        },
+        image: 'data:image/jpeg;base64,' + row.image,
+      }
+    } finally {
+      this.#busy = false
+    }
   }
   prepare(name, args) {
     this.check()

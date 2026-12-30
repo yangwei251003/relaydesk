@@ -1,3 +1,6 @@
+import { rule, routeTask, browserIntent, tiaIntent } from './task-routing.mjs'
+import { DeviceBrowser } from './device-browser.mjs'
+import { checkOpenness } from './openness.mjs'
 import { readFileSync, writeFileSync, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign } from 'node:crypto'
@@ -126,6 +129,9 @@ export class NativeSession {
     this.refreshTools()
   }
   revokeComputer() {
+    this.automation = undefined
+    this.browser?.dispose()
+    this.browser = undefined
     this.inventoryJob?.abort()
     this.inventoryJob = undefined
     this.locations = undefined
@@ -178,6 +184,10 @@ export class NativeSession {
       this.revokeComputer()
       this.grantId = secret(20)
       this.locations = locations
+      this.automation = {
+        routine: m.routine === true,
+        browser: m.browser === true && this.nativeAutomation,
+      }
       this.trusted = cwd
       if (selected) {
         this.cwd = cwd
@@ -268,6 +278,37 @@ export class NativeSession {
       else if (this.parallel && this.queued?.started && this.queued.run === m.run && this.remote) {
         this.remote.checkPath?.()
         send(this.remote, { type: 'progress', run: m.run, trace: this.queued.trace })
+      }
+      return
+    }
+    if (m.type === 'routing') {
+      guard(
+        !this.owner && this.linked && this.opts.routing && same(m.id, this.computerId) && !this.queued,
+        '全局记忆暂时不可用',
+      )
+      this.opts.routing.save(m.enabled)
+      this.emit({ type: 'routing', enabled: this.opts.routing.read(), rule })
+      return
+    }
+    if (m.type === 'openness') {
+      guard(
+        !this.owner &&
+          this.linked &&
+          this.windows &&
+          this.locations &&
+          same(m.id, this.computerId) &&
+          !this.queued &&
+          !this.workstation &&
+          !this.choosing &&
+          m.scope === this.cwd,
+        '请在空闲的 Windows 副机检查权限',
+      )
+      const job = (this.workstation = new AbortController())
+      try {
+        const state = await checkOpenness(m.action, job.signal)
+        if (!job.signal.aborted) this.emit({ type: 'openness', state })
+      } finally {
+        if (this.workstation === job) this.workstation = undefined
       }
       return
     }
@@ -450,7 +491,10 @@ export class NativeSession {
       this.workstation = controller
       try {
         if (m.type === 'windowList') {
-          const items = await this.windows.list(controller.signal)
+          const items = await this.windows.list(
+            controller.signal,
+            !!this.locations && this.nativeAutomation,
+          )
           if (this.linked && !controller.signal.aborted)
             this.emit({ type: 'windowList', items, scope: this.cwd })
         } else if (m.type === 'windowPreview') {
@@ -719,11 +763,47 @@ export class NativeSession {
       this.advanced && mode === 'agent' && this.locations && this.trusted === this.cwd && !m.task.image
         ? this.locations
         : undefined
-    const skill = selectedGuidance(
+    let skill = selectedGuidance(
       skills,
       this.bindings,
       [m.task.skill, guidance].filter(Boolean).join('\n'),
     )
+    const routing = !!computer && (this.opts.routing?.read() ?? true)
+    if (this.browser && (!computer || this.browser.chat !== chat)) {
+      this.browser.dispose()
+      this.browser = undefined
+    }
+    if (computer && this.automation?.browser && browserIntent(prompt) && !this.browser) {
+      this.browser = new DeviceBrowser(chat)
+    }
+    const browser =
+      computer &&
+      this.automation?.browser &&
+      (browserIntent(prompt) ||
+        (this.browser?.active &&
+          /打开|搜索|结果|页面|点[击开]?|下一|上一|第一|刚才|继续|后退|刷新|滚动|网址|链接|关闭|页签|查看|read|click|open|scroll|back|search/i.test(
+            prompt,
+          ))) &&
+      !/(?:不要|禁止|别|无需).{0,6}(?:打开|联网|浏览器|上网)/i.test(prompt)
+        ? this.browser
+        : undefined
+    const visualWindow = computer && this.automation?.browser && grant
+    const labels = []
+    if (routing) {
+      const route = routeTask({
+        prompt,
+        cwd: this.cwd,
+        pluginFile: this.opts.pluginFile,
+        tools,
+        manual: (m.task.extensions || []).map((id) => this.bindingNames?.get(id)),
+        remaining: 45000 - skill.length,
+      })
+      if (route.guidance && skill.length + route.guidance.length < 48000)
+        skill = [skill, route.guidance].filter(Boolean).join('\n\n')
+      labels.push(...route.labels)
+    }
+    if (browser) labels.push('可控浏览器')
+    if (visualWindow) labels.push('窗口 · ' + grant.item.app)
     const info = localEnvironment(this.cwd)
     const hint =
       'Local runtime: ' +
@@ -747,6 +827,8 @@ export class NativeSession {
       plugins: tools.size > 0,
       nativeTools: this.advanced ? 1 : undefined,
       computer: computer && this.advanced ? true : undefined,
+      controlledBrowser: browser ? true : undefined,
+      windowImage: visualWindow ? true : undefined,
       memory: [hint, typeof memory === 'string' ? memory : ''].filter(Boolean).join('\n'),
     }
     const turn = (this.queued = new LocalTurn({
@@ -755,6 +837,15 @@ export class NativeSession {
       trusted: !!this.cwd && this.trusted === this.cwd && mode === 'agent' && !task.image,
       tools,
       locations: computer,
+      automation: computer
+        ? {
+            routine: this.automation?.routine === true,
+            routing,
+            browser,
+            window: visualWindow,
+            tia: !!this.windows && tiaIntent(prompt),
+          }
+        : undefined,
       images:
         this.advanced &&
         (this.models.find((x) => x.id === model) || this.models.find((x) => x.default) || this.models[0])
@@ -765,6 +856,11 @@ export class NativeSession {
         if (this.queued === turn && this.linked && turn.active) send(this.remote, x)
       },
     }))
+    if (routing || labels.length)
+      this.emit({
+        type: 'localActivity',
+        label: '本机工具 · ' + ([...new Set(labels)].join('、') || '按需检查本机环境'),
+      })
     turn.image = task.image
     send(this.remote, { type: 'start', task, trace: turn.trace })
     this.watchStart(turn)
@@ -790,6 +886,7 @@ export class NativeSession {
         localSkills(this.cwd),
       )
       this.bindings = bindings
+      this.bindingNames = new Map(entries.map((e) => [e.id, e.name]))
       this.emit({ type: 'extensions', entries, warnings })
       this.emit({ type: 'deviceInfo', info: this.cwd ? describeProject(this.cwd) : localEnvironment() })
       return
@@ -878,6 +975,7 @@ export class NativeSession {
           this.models = x.models
           this.parallel = x.parallel === true
           this.advanced = x.nativeTools === 1
+          this.nativeAutomation = x.nativeAutomation === 1
           this.computerId = secret(20)
           if (x.receiptHeartbeat === true) remote.useReceiptHeartbeat?.()
           this.emit({
@@ -885,6 +983,9 @@ export class NativeSession {
             kind: 'native',
             computerId: this.computerId,
             advanced: this.advanced,
+            nativeAutomation: this.nativeAutomation,
+            routing: this.opts.routing?.read() ?? true,
+            rule,
             device: x.device,
             models: x.models,
             parallel: this.parallel,
@@ -944,6 +1045,7 @@ export class NativeSession {
     this.imageWriter.cancel()
     this.revokeComputer()
     this.advanced = false
+    this.nativeAutomation = false
     this.trusted = undefined
     this.grantId = undefined
     this.workstation?.abort()

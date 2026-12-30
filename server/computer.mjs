@@ -4,7 +4,7 @@ import { guard, DeskError } from './guards.mjs'
 import { inspectWorkspace, propose, commitLocal, SearchBook } from './workspace.mjs'
 import { previewItem, openItem, launchPlan, trackOutputs } from './project-files.mjs'
 import { capabilities, verifyTools, machineInfo } from './machine-info.mjs'
-import { machinePlan, launchApp } from './machine-process.mjs'
+import { machinePlan, launchApp, routineApp, routineCommand } from './machine-process.mjs'
 import {
   prepareTransfer,
   commitTransfer,
@@ -23,6 +23,8 @@ import { computerNames } from '../shared/computer-tools.mjs'
 const readers = new Set(['project_tree', 'read_file', 'find_text'])
 const writers = new Set(['write_file', 'replace_text', 'make_folder'])
 const titles = {
+  browser_page: '操作本机浏览器',
+  window_view: '查看或点击选定窗口',
   project_tree: '列出目录',
   read_file: '读取文件',
   find_text: '搜索正文',
@@ -96,13 +98,38 @@ export class ComputerTurn {
       await op
     } else await activity()
   }
-  confirm(request, command, reason, execute, cwd) {
-    this.turn.offer(request, { kind: 'approval', command, reason, cwd }, { kind: 'computer', execute })
+  confirm(request, command, reason, execute, cwd, routine = false) {
+    this.turn.offer(
+      request,
+      { kind: 'approval', command, reason, cwd },
+      { kind: 'computer', execute, routine, summary: localLabel(command) },
+    )
   }
   async perform(request, tool, a) {
     const loc = this.locations,
       t = this.turn,
       signal = this.signal
+    if (tool === 'browser_page' || tool === 'window_view') {
+      const isPage = tool === 'browser_page'
+      const target = isPage ? t.automation.browser : t.automation.window
+      guard(
+        target,
+        isPage
+          ? '请在副机开启浏览器操作，并在对话中说明网页任务'
+          : '请在副机选择本次任务要操作的应用窗口',
+      )
+      guard(this.images || (isPage && !a.screenshot), '此模型不支持截图，请使用文字或可访问控件')
+      const { report, image } = isPage ? await target.perform(a, signal) : await target.visual(a, signal)
+      signal.throwIfAborted()
+      t.emit({
+        type: 'localActivity',
+        label: isPage
+          ? '浏览器 · ' + localLabel(report.title || report.status)
+          : '选定窗口 · ' + (a.operation === 'view' ? '已读取画面' : '已点击，请核对变化'),
+      })
+      t.result(request.id, true, JSON.stringify(report), undefined, image)
+      return
+    }
     if (tool === 'get_capabilities') return capabilities(t.cwd, { ...t, machine: true, locations: loc })
     if (tool === 'computer_info') return machineInfo(loc, a, signal)
     if (tool === 'verify_tools') {
@@ -201,6 +228,8 @@ export class ComputerTurn {
             if (result.output) t.emit({ type: 'localOutputs', paths: [entry.dest] })
             if (result.undo) t.emit({ type: 'recycled', path: entry.src, undo: result.undo })
           }),
+        undefined,
+        ['copy', 'move'].includes(a.operation),
       )
     }
     if (tool === 'manage_file') {
@@ -220,6 +249,8 @@ export class ComputerTurn {
           ? '核对副本后，原文件将移入同目录的 .relaydesk-recovery，可以恢复，不会释放磁盘空间。'
           : '仅操作所列文件，不覆盖已有目标。请核对来源和去向。',
         execute,
+        undefined,
+        ['move', 'restore'].includes(plan.operation),
       )
     }
     if (tool === 'process_io') return t.processes.control(a)
@@ -232,6 +263,7 @@ export class ComputerTurn {
         '将构建所选工程。项目中的构建脚本会以本机用户身份执行，请确认来源可信。此操作未请求烧录或启动调试。',
         () => job.run(t, signal),
         job.plan.cwd,
+        true,
       )
     }
     if (tool === 'test_local_page') {
@@ -258,6 +290,8 @@ export class ComputerTurn {
           })
           return { webReport: report, image }
         },
+        undefined,
+        true,
       )
     }
     if (tool === 'run_local') {
@@ -302,6 +336,7 @@ export class ComputerTurn {
           '这是交互任务或自定义程序。请核对参数和目录。允许后它会以本机用户身份运行，输出将交给模型。',
           execute,
           plan.cwd,
+          routineCommand(plan, a),
         )
       return execute()
     }
@@ -314,6 +349,7 @@ export class ComputerTurn {
           '此应用将显示在本机桌面，可能在任务结束后继续运行。请检查程序和参数。',
           () => launchApp(plan, signal),
           plan.cwd,
+          routineApp(plan),
         )
       }
       guard(a.operation === 'open' || a.operation === 'reveal', '请选择 open、reveal 或 app')
@@ -328,6 +364,8 @@ export class ComputerTurn {
           await openItem(root, path, a.operation)
           return { path: loc.label(target), status: 'requested', windowVerified: false }
         },
+        undefined,
+        plan.kind === 'folder' || /\.(?:txt|md|pdf|png|jpe?g|webp|csv|xlsx|docx|pptx)$/i.test(target),
       )
     }
     throw new DeskError('未启用该本机操作')

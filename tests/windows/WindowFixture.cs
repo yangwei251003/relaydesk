@@ -24,11 +24,11 @@ internal sealed class WindowFixture : Form {
     flag.CheckedChanged += (sender,args)=>{label.Text=flag.Checked?"Checked option":"Unchecked option"; if(flag.Checked){Controls.Remove(sensitive);sensitive.Dispose();}};
     item.TextChanged += (sender,args)=>{label.Text=item.Text=="Local QA 42"?"Input accepted":"Different input";};
     Controls.AddRange(new Control[]{ label, next, item, sensitive, flag });
-    var t=new Timer {Interval=180000}; t.Tick+=(sender,args)=>Close();t.Start();
+    var t=new Timer {Interval=360000}; t.Tick+=(sender,args)=>Close();t.Start();
   }
   [STAThread]
   public static void Main(string[] args){
-    if(args.Length!=1||!args[0].StartsWith("Relaydesk QA "))return;
+    if(args.Length!=1||!args[0].StartsWith("Controls QA "))return;
     Application.EnableVisualStyles();
     Application.Run(new WindowFixture(args[0]));
   }

@@ -1,3 +1,4 @@
+import { routingMemory } from './task-routing.mjs'
 import { mkdirSync, chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { guard } from './guards.mjs'
@@ -20,6 +21,7 @@ export async function startClient(options) {
       gatewayPort: options.gatewayPort || 43792,
       custom,
       pluginFile: join(dir, 'plugins.json'),
+      routing: routingMemory(dir),
       deviceKey: readDeviceKey(dir),
       saved() {
         try {

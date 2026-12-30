@@ -147,7 +147,8 @@ test('a signed-in host serves a paired companion without a target Codex, credent
     device.send({ type: 'folder', path: dir, newName: '../escape' })
     await device.wait('error')
     device.send({ type: 'folder', path: dir, newName: 'target-work' })
-    const scope = (await device.wait('folder')).path
+    // Allow the folder worker's 6.5s operation timeout plus process startup on Windows.
+    const scope = (await device.wait('folder', 15000)).path
     await device.wait('extensions', 15000)
     assert(existsSync(folder))
     device.send({ type: 'selfTest', scope })
@@ -295,6 +296,7 @@ for (const kind of ['web', 'native']) {
     const { c, id, code } = await pair(kind)
     const ready = c.history.find((m) => m.type === 'ready')
     assert.equal(ready.kind, kind)
+    assert.equal(ready.nativeAutomation, kind === 'native' ? 1 : undefined)
     assert.equal(ready.nativeTools, kind === 'native' ? 1 : undefined)
     assert.equal(ready.device.id, id)
     assert.deepEqual(Object.keys(ready.device).sort(), ['id', 'name', 'until'])
@@ -302,7 +304,7 @@ for (const kind of ['web', 'native']) {
       'device',
       'kind',
       'models',
-      ...(kind === 'native' ? ['nativeTools'] : []),
+      ...(kind === 'native' ? ['nativeAutomation', 'nativeTools'] : []),
       'parallel',
       'portable',
       'protocol',
