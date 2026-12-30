@@ -3,47 +3,10 @@ import { join } from 'node:path'
 import { DeskError, guard, secret } from './guards.mjs'
 import { psBinary, validateFolder } from './environment.mjs'
 import { commandEnv, redactOutput } from './commands.mjs'
+import { matchesWindow, windowPrograms as supported } from './window-match.mjs'
 import { automationScript } from './windows-automation.mjs'
 
 const unsafe = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/
-const supported = new Set([
-  'calculatorapp',
-  'calc',
-  'calculator',
-  'notepad',
-  'notepad++',
-  'mspaint',
-  'winword',
-  'excel',
-  'powerpnt',
-  'wordpad',
-  'soffice.bin',
-  'wps',
-  'et',
-  'wpp',
-  'code',
-  'code - insiders',
-  'devenv',
-  'qtcreator',
-  'uv4',
-  'stm32cubeide',
-  'eclipse',
-  'clion64',
-  'pycharm64',
-  'idea64',
-  'arduino ide',
-  'sublime_text',
-  'blender',
-  'acad',
-  'freecad',
-  'kicad',
-  'inkscape',
-  'gimp-3.0',
-  'photoshop',
-  'draw.io',
-  'foxitpdfreader',
-  'acrord32',
-])
 const operationLabels = {
   invoke: '点击',
   toggle: '切换',
@@ -204,21 +167,32 @@ export class WindowChoices {
     this.#items.clear()
     this.#generation++
   }
-  async list(signal, broad = false) {
+  async automatic(request, signal) {
+    if (request.reason) return { reason: request.reason }
+    try {
+      const items = await this.list(signal, false, request)
+      const found = items.filter(({ id }) => matchesWindow(this.#items.get(id), request))
+      if (found.length !== 1) return { reason: found.length ? '有多个匹配窗口' : '未找到匹配的可见窗口' }
+      return { grant: this.take(found[0].id, 'agent') }
+    } finally {
+      this.clear()
+    }
+  }
+  async list(signal, broad = false, request) {
     broad = broad && this.includeOthers
     this.clear()
     const generation = this.#generation
-    const rows = await this.bridge(
-      { op: 'list', apps: [...this.apps], ...(broad ? { broad: true } : {}) },
-      signal,
-    )
+    const apps = request?.apps ? request.apps.filter((app) => this.apps.has(app)) : [...this.apps]
+    if (!apps.length) return []
+    const rows = await this.bridge({ op: 'list', apps, ...(broad ? { broad: true } : {}) }, signal)
     signal?.throwIfAborted()
     guard(generation === this.#generation && Array.isArray(rows), '窗口列表已过期')
+    if (request) guard(rows.length < 32, '候选窗口过多，请手动选择')
     const items = []
     const expires = this.clock() + 300000
     for (const row of rows.slice(0, 32)) {
       if (
-        (!this.apps.has(row?.app) && !(broad && clean(row?.app, 100))) ||
+        (!apps.includes(row?.app) && !(broad && clean(row?.app, 100))) ||
         /^(?:cmd|powershell(?:_ise)?|pwsh|windowsterminal|conhost|mmc|regedit|credentialuibroker|taskmgr|consent|logonui|winlogon|systemsettings|securityhealthsystray|mstsc|teamviewer|anydesk|keepass.*|bitwarden|1password|authenticator|explorer|shellexperiencehost|searchhost|startmenuexperiencehost)$/i.test(
           row.app,
         ) ||
@@ -230,6 +204,13 @@ export class WindowChoices {
         !row.identity ||
         !row.title ||
         privateControl.test(row.title)
+      )
+        continue
+      if (
+        request &&
+        /银行|钱包|授权|凭据|隐私|认证|令牌|付款|支付|安全设置|\b(?:wallet|private|banking|authentication|checkout|authorization)\b/i.test(
+          row.title,
+        )
       )
         continue
       const id = secret(18)

@@ -54,7 +54,7 @@ export function ComputerPanel({ d }: { d: Desk }) {
           </span>
           <div>
             <strong>{d.device?.name || '这台电脑'}</strong>
-            <small>{d.env?.os || '本机执行'} · 副机工作台 1.5.0</small>
+            <small>{d.env?.os || '本机执行'} · 副机工作台 1.5.1</small>
           </div>
           <b className={on ? 'allowed' : ''}>{on ? '已开启' : d.project ? '仅项目' : '未开启'}</b>
         </div>
@@ -123,11 +123,28 @@ export function ComputerPanel({ d }: { d: Desk }) {
               <strong>操作浏览器和选定窗口</strong>
               <small>
                 {d.nativeAutomation
-                  ? '用独立 Edge 或 Chrome 窗口浏览公共网页。选择 Windows 窗口后，本次任务还能读取画面和点击鼠标。'
+                  ? '用独立 Edge 或 Chrome 浏览公共网页。Windows 上可读取目标窗口画面并点击鼠标。'
                   : '请将主机升级到 1.5，启用页面读回和窗口画面。'}
               </small>
             </span>
           </label>
+          {d.hasWindows && d.nativeAutomation && (
+            <label>
+              <input
+                type="checkbox"
+                checked={d.browserControl && d.autoWindow}
+                disabled={on || locked || !d.browserControl}
+                onChange={(e) => d.setAutoWindow(e.target.checked)}
+              />
+              <span>
+                <strong>按任务自动选择本机窗口</strong>
+                <small>
+                  例如「点击计算器里的
+                  7」。只匹配一个已打开的受支持窗口，画面可发给模型。重名时请写明窗口标题或手动选。
+                </small>
+              </span>
+            </label>
+          )}
           <label>
             <input
               type="checkbox"

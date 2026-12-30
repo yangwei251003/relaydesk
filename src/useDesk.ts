@@ -144,6 +144,7 @@ export function useDesk(pane: Pane) {
   const [advanced, setAdvanced] = useState(false)
   const [nativeAutomation, setNativeAutomation] = useState(false)
   const [routine, setRoutine] = useState(true)
+  const [autoWindow, setAutoWindow] = useState(true)
   const [browserControl, setBrowserControl] = useState(true)
   const [routing, setRouting] = useState(true)
   const [routingRule, setRoutingRule] = useState('')
@@ -364,6 +365,7 @@ export function useDesk(pane: Pane) {
         enable: !computer,
         routine,
         browser: browserControl && nativeAutomation,
+        autoWindow: autoWindow && hasWindows && browserControl && nativeAutomation,
       })
     ) {
       setComputerBusy(true)
@@ -2403,6 +2405,8 @@ export function useDesk(pane: Pane) {
     setRoutine,
     browserControl,
     setBrowserControl,
+    autoWindow,
+    setAutoWindow,
     routing,
     routingRule,
     changeRouting(enabled: boolean) {

@@ -104,9 +104,15 @@ public static class WindowView {
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] data, int size);
-  public static bool Idle() {
+  [DllImport("kernel32.dll")] static extern uint GetTickCount();
+  public static uint InputStamp() {
     var info=new LastInput {size=8};
-    if(!GetLastInputInfo(ref info) || unchecked((uint)Environment.TickCount-info.time)<700) return false;
+    if(!GetLastInputInfo(ref info)) throw new InvalidOperationException();
+    return info.time;
+  }
+  public static bool Idle() {
+    uint elapsed=unchecked(GetTickCount()-InputStamp());
+    if(elapsed<700 || elapsed>Int32.MaxValue) return false;
     foreach(int k in new int[]{1,2,4,16,17,18,91,92}) if(GetAsyncKeyState(k)<0) return false;
     return true;
   }
@@ -162,7 +168,9 @@ public static class WindowView {
       $encoded=[Convert]::ToBase64String($stream.ToArray())
       $stream.Dispose()
       if($q.op -eq 'preview'){Return-Result @($encoded)}
-      $stamp=Protect-Id $encoded
+      # Invalidate the frame when the user intervenes, even if the pixels
+      # subsequently match again and the short idle check has elapsed.
+      $stamp=Protect-Id ($encoded+'|'+[WindowView]::InputStamp())
       if($q.op -eq 'view'){Return-Result @(@{image=$encoded;w=$vw;h=$vh;width=$w;height=$h;stamp=$stamp})}
       if($q.stamp -cne $stamp -or $q.width -ne $w -or $q.height -ne $h){Stop-Request 'stale'}
       $cx=[int][Math]::Floor(($q.x+0.5)*$w/$vw)

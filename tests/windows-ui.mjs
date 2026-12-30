@@ -260,14 +260,25 @@ try {
   console.log('PASS previous window grant absent on next turn, control remains with the local device')
   await btn(client, '添加附件或技能').click()
   await btn(client, '本机访问与工具检测').click()
+  const automatic = client.getByRole('checkbox', { name: /按任务自动选择本机窗口/ })
+  assert(await automatic.isChecked())
+  await automatic.uncheck()
+  await automatic.check()
+  if (process.env.RELAYDESK_SHOTS)
+    await client
+      .getByRole('dialog')
+      .screenshot({ path: join(process.env.RELAYDESK_SHOTS, 'auto-window.png') })
   await btn(client, '开启本机访问').click()
   await wait(() => session.locations)
-  await btn(client, '添加附件或技能').click()
-  await btn(client, '操作本机窗口').click()
-  await match.click()
-  await client.getByLabel('任务描述').fill('检查本次指定窗口的实际画面')
+  assert(session.automation.autoWindow)
+  assert.equal(await btn(client, '移除本机窗口').count(), 0)
+  await client.getByLabel('任务描述').fill('请读取“' + title + '”窗口的实际画面')
   await btn(client, '发送任务').click()
   await wait(() => peer()?.runner?.rpc?.calls.filter((x) => x.method === 'turn/start').length === 3)
+  await client
+    .getByText('自动选择窗口 · ' + app, { exact: true })
+    .first()
+    .waitFor({ state: 'attached' })
   const current = peer().runner.rpc
   assert(
     current.calls
@@ -295,8 +306,31 @@ try {
   current.complete()
   await btn(client, '停止任务').waitFor({ state: 'hidden' })
   console.log(
-    'PASS selected WinForms client pixels returned to a vision-capable tool call, absent from management view',
+    'PASS automatically selected WinForms client pixels returned to a vision-capable tool call, absent from management view',
   )
+  // A short follow-up must re-enumerate locally. Stopping during
+  // discovery must not leave a late turn on the relay.
+  assert(session.previousWindow)
+  let scanning = false
+  session.windows = new WindowChoices(
+    async (q, signal) => {
+      assert.deepEqual(q.apps, [app])
+      scanning = true
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+      return []
+    },
+    Date.now,
+    [app],
+  )
+  await client.getByLabel('任务描述').fill('继续点击第二个按钮')
+  await btn(client, '发送任务').click()
+  await wait(() => scanning, 12000)
+  await btn(client, '停止任务').click()
+  await wait(() => !session.workstation && !session.previousWindow)
+  await btn(client, '停止任务').waitFor({ state: 'hidden' })
+  assert.equal(current.calls.filter((x) => x.method === 'turn/start').length, 3)
+  assert(!session.queued)
+  console.log('PASS stop during contextual re-selection cancels the scan and sends no task')
 } finally {
   if (fixture && fixture.exitCode === null) {
     const ended = once(fixture, 'close')

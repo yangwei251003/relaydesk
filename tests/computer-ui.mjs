@@ -35,7 +35,7 @@ try {
   await btn('使用这台电脑').click()
   await btn('开启本机访问', dialog).waitFor()
   assert(await dialog.getByRole('checkbox', { name: /自动批准常规操作/ }).isChecked())
-  const prefs = dialog.getByRole('checkbox', { name: /按任务自动选择/ })
+  const prefs = dialog.getByRole('checkbox', { name: /按任务自动选择工具、插件和技能/ })
   await prefs.uncheck()
   await wait(() => fx.session().opts.routing.read() === false)
   await prefs.check()

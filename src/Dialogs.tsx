@@ -1145,7 +1145,7 @@ export function Dialogs({ d }: { d: Desk }) {
             </button>
           )}
           <p className="hint fine">
-            Relaydesk 1.5.0 · 个人开源客户端，与 OpenAI 无隶属关系。
+            Relaydesk 1.5.1 · 个人开源客户端，与 OpenAI 无隶属关系。
             <a target="_blank" href={repo} rel="noreferrer">
               查看源码
             </a>

@@ -40,6 +40,7 @@ const modules = [
   'task-power',
   'tool-paths',
   'windows-automation',
+  'window-match',
   'wire',
   'workspace',
 ]
